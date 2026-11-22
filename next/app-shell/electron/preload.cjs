@@ -22,4 +22,24 @@ contextBridge.exposeInMainWorld("electronAPI", {
     open: (target) => ipcRenderer.invoke("files:open", target),
     reveal: (target) => ipcRenderer.invoke("files:reveal", target),
   },
+  settings: {
+    get: () => ipcRenderer.invoke("settings:get"),
+    save: (patch) => ipcRenderer.invoke("settings:save", patch),
+    checkUpdates: () => ipcRenderer.invoke("app:check-updates"),
+  },
+  warp: {
+    status: () => ipcRenderer.invoke("warp:status"),
+    connect: () => ipcRenderer.invoke("warp:connect"),
+    disconnect: () => ipcRenderer.invoke("warp:disconnect"),
+    setMode: (mode) => ipcRenderer.invoke("warp:set-mode", mode),
+    setSplitTunnel: (options) => ipcRenderer.invoke("warp:set-split-tunnel", options),
+    install: () => ipcRenderer.invoke("warp:install"),
+    onInstallProgress: (callback) => {
+      const listener = (_e, state) => callback(state);
+      ipcRenderer.on("warp:install-progress", listener);
+      return () => ipcRenderer.removeListener("warp:install-progress", listener);
+    },
+    register: () => ipcRenderer.invoke("warp:register"),
+    openDownload: () => ipcRenderer.invoke("warp:open-download"),
+  },
 });

@@ -6,13 +6,12 @@ pub const FRONTING_SNI: &str = "sprinthost.ru";
 pub const CF_DOMAINS_URL: &str =
     "https://raw.githubusercontent.com/Flowseal/tg-ws-proxy/main/.github/cfproxy-domains.txt";
 
-const DC_DEFAULT_IPS: [(i32, &str); 6] = [
+const DC_DEFAULT_IPS: [(i32, &str); 5] = [
     (1, "149.154.175.50"),
     (2, "149.154.167.51"),
     (3, "149.154.175.100"),
     (4, "149.154.167.91"),
     (5, "149.154.171.5"),
-    (203, "91.105.192.100"),
 ];
 
 const DC_TEST_IPS: [(i32, &str); 3] = [
@@ -21,7 +20,13 @@ const DC_TEST_IPS: [(i32, &str); 3] = [
     (3, "149.154.175.117"),
 ];
 
-const DC_REDIRECTS: [(i32, &str); 2] = [(2, "149.154.167.220"), (4, "149.154.167.220")];
+const DC_REDIRECTS: [(i32, &str); 5] = [
+    (1, "149.154.175.50"),
+    (2, "149.154.167.220"),
+    (3, "149.154.175.100"),
+    (4, "149.154.167.220"),
+    (5, "149.154.171.5"),
+];
 
 const CF_DOMAINS_ENCODED: [&str; 20] = [
     "virkgj.com",
@@ -48,31 +53,54 @@ const CF_DOMAINS_ENCODED: [&str; 20] = [
 
 const MIN_VALID_DOMAINS: usize = 3;
 
+#[must_use]
+pub fn normalize_dc(dc: i32) -> i32 {
+    if (201..=205).contains(&dc) {
+        dc - 200
+    } else if dc > 100 {
+        let rem = dc % 10;
+        if rem == 0 { 2 } else { rem }
+    } else if (1..=5).contains(&dc) {
+        dc
+    } else {
+        2
+    }
+}
+
 fn lookup(table: &[(i32, &'static str)], dc: i32) -> Option<&'static str> {
     table.iter().find(|(id, _)| *id == dc).map(|(_, ip)| *ip)
 }
 
 #[must_use]
 pub fn redirect_ip(dc: i32) -> Option<&'static str> {
-    lookup(&DC_REDIRECTS, dc)
+    let norm = normalize_dc(dc);
+    lookup(&DC_REDIRECTS, norm).or_else(|| lookup(&DC_REDIRECTS, 2))
 }
 
 #[must_use]
 pub fn fallback_ip(dc: i32, is_test: bool) -> Option<&'static str> {
+    let norm = normalize_dc(dc);
     if is_test {
-        lookup(&DC_TEST_IPS, dc)
+        lookup(&DC_TEST_IPS, norm).or_else(|| lookup(&DC_TEST_IPS, 2))
     } else {
-        lookup(&DC_DEFAULT_IPS, dc)
+        lookup(&DC_DEFAULT_IPS, norm).or_else(|| lookup(&DC_DEFAULT_IPS, 2))
     }
 }
 
 #[must_use]
 pub fn ws_domains(dc: i32, is_media: bool) -> Vec<String> {
-    let dc = if dc == 203 { 2 } else { dc };
+    let norm = normalize_dc(dc);
     if is_media {
-        vec![format!("kws{dc}-1.web.telegram.org"), format!("kws{dc}.web.telegram.org")]
+        vec![
+            format!("kws{norm}-1.web.telegram.org"),
+            format!("kws{norm}.web.telegram.org"),
+            "kws2.web.telegram.org".to_string(),
+        ]
     } else {
-        vec![format!("kws{dc}.web.telegram.org")]
+        vec![
+            format!("kws{norm}.web.telegram.org"),
+            "kws2.web.telegram.org".to_string(),
+        ]
     }
 }
 

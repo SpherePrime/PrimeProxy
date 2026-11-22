@@ -3,7 +3,7 @@ import { PowerButton } from "../ui/PowerButton";
 import type { BypassModel } from "./useBypass";
 
 function targetSummary(model: BypassModel): string {
-  if (model.effectiveMode === "all") return "все сайты";
+  if (model.effectiveMode === "all") return "все приложения и сайты";
   const count = model.enabledTargets.length;
   if (count === 0) return "ничего не выбрано";
   if (count <= 3) return model.enabledTargets.join(", ");
@@ -33,15 +33,18 @@ function stateCopy(model: BypassModel) {
           Обход <em>включён</em>
         </>
       ),
-      note: `Работает: ${targetSummary(model)}.`,
+      note:
+        model.effectiveMode === "auto"
+          ? `Умный авто-режим: защищено ${model.autoBlockedCount} сервисов, остальные идут напрямую без задержек.`
+          : `Работает: ${targetSummary(model)}.`,
     };
   }
   return {
     word: <>Обход выключен</>,
     note:
-      model.effectiveMode === "all"
-        ? "Нажмите кнопку — обход включится для всех заблокированных сайтов."
-        : `Нажмите кнопку — обход включится только для выбранного: ${targetSummary(model)}.`,
+      model.effectiveMode === "auto"
+        ? "Умный режим: каждый час проверяет доступность сайтов, выставляет лучший профиль из Топ-5 для заблокированных и пропускает работающие напрямую."
+        : `Нажмите кнопку — обход включится выборочно для отмеченных сервисов: ${targetSummary(model)}.`,
   };
 }
 
@@ -61,7 +64,7 @@ export function BypassHero({ model }: { model: BypassModel }) {
       />
 
       <div className="hero__state">
-        <span className="eyebrow">Движок {model.status?.engine ?? "обхода"}</span>
+        <span className="eyebrow">Обход ({model.status?.engine ?? "winws2"})</span>
         <h1 className="hero__word" aria-live="polite">
           {copy.word}
         </h1>
@@ -69,10 +72,17 @@ export function BypassHero({ model }: { model: BypassModel }) {
         <MetaGrid
           className="hero__meta"
           items={[
-            { label: "Режим", value: model.effectiveMode === "all" ? "все сайты" : "точечно" },
+            {
+              label: "Режим",
+              value: model.effectiveMode === "auto" ? "авто-подбор" : "выборочно",
+              tone: model.effectiveMode === "auto" ? "tone-ok" : undefined,
+            },
             {
               label: "Сервисы",
-              value: model.effectiveMode === "all" ? "все" : `${model.enabledTargets.length} выбрано`,
+              value:
+                model.effectiveMode === "auto"
+                  ? `${model.autoBlockedCount} под защитой`
+                  : `${model.enabledTargets.length} выбрано`,
             },
             {
               label: "Движок",

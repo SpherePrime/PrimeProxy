@@ -2,6 +2,7 @@ import { IconCopy, IconExternal } from "../Icons";
 import { MetaGrid } from "../ui/MetaGrid";
 import { PowerButton } from "../ui/PowerButton";
 import { bytesLabel, TgModel } from "./useTgProxy";
+import { filesBridge } from "../../electronBridge";
 
 export function TelegramHero({ model }: { model: TgModel }) {
   const status = model.status;
@@ -59,17 +60,18 @@ export function TelegramHero({ model }: { model: TgModel }) {
             <IconCopy size={16} />
             Скопировать
           </button>
-          <a
+          <button
+            type="button"
             className="btn btn--outline btn--block"
-            href={model.link}
-            onClick={(event) => {
-              event.preventDefault();
-              window.location.href = model.link;
+            onClick={() => {
+              const fb = filesBridge();
+              if (fb) void fb.open(model.link);
+              else window.open(model.link, "_blank");
             }}
           >
             <IconExternal size={16} />
             Открыть в Telegram
-          </a>
+          </button>
         </div>
       </div>
     </section>

@@ -39,8 +39,8 @@ export function shell(version: string, steps: string[], active: number, body: st
 export function welcomeView(dir: string, desktop: boolean, launch: boolean, installed: boolean): string {
   return `
     <span class="eyebrow">${installed ? "Обновление" : "Установка"}</span>
-    <h1>Интернет без границ.<br/><em>Одной кнопкой.</em></h1>
-    <p class="lead">PrimeBypass открывает YouTube, Discord, Telegram и другие сервисы. Установка займёт меньше минуты.</p>
+    <h1>Свободный интернет.<br/><em>В один клик.</em></h1>
+    <p class="lead">Быстрый обход блокировок, защита от подмены DNS и шифрованные туннели для ваших любимых сервисов.</p>
     <div class="field">
       <span class="field__label">Папка установки</span>
       <div class="path">

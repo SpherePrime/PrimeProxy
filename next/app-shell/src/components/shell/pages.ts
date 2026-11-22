@@ -1,5 +1,6 @@
 import type { JSX } from "react";
 import {
+  IconBolt,
   IconChart,
   IconGlobe,
   IconSearch,
@@ -8,7 +9,7 @@ import {
   IconUnlock,
 } from "../Icons";
 
-export type PageId = "bypass" | "hosts" | "check" | "logs" | "dns" | "telegram";
+export type PageId = "bypass" | "hosts" | "check" | "logs" | "dns" | "telegram" | "cloudflare";
 
 export interface NavPage {
   id: PageId;
@@ -18,7 +19,7 @@ export interface NavPage {
 
 export const NAV_PAGES: NavPage[] = [
   { id: "bypass", title: "Обход", icon: IconShield },
-  { id: "hosts", title: "Разблокировка", icon: IconUnlock },
+  { id: "cloudflare", title: "Cloudflare WARP", icon: IconBolt },
   { id: "check", title: "Проверка", icon: IconSearch },
   { id: "logs", title: "Анализ лога", icon: IconChart },
   { id: "dns", title: "DNS", icon: IconGlobe },

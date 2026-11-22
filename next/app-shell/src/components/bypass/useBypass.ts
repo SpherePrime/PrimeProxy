@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  applyHosts,
   fetchCheckSites,
   fetchCheckStatus,
+  fetchHostsFile,
   fetchPresets,
   fetchPrivilege,
   fetchWsLogs,
@@ -16,6 +18,7 @@ import {
   WsStartError,
   WsStatus,
 } from "../../api";
+import { SERVICES } from "../../data/hostsServices";
 import {
   buildGroups,
   groupMatches,
@@ -38,7 +41,16 @@ import {
   setActiveProfileInTop5,
   updateAllRankingsFromCheckResults,
 } from "./profileRanking";
-import { elevationBridge } from "../../electronBridge";
+import { CustomService, readCustomServices } from "./customServices";
+import {
+  benchmarkAllDnsForDomains,
+  DnsProviderId,
+  loadTargetDnsMap,
+  resolveTargetDns,
+  saveTargetDns,
+  TargetDnsState,
+} from "./targetDns";
+import { elevationBridge, settingsBridge, warpBridge } from "../../electronBridge";
 
 const AUTO_PICK_POLLS = 120;
 const LOG_KEEP = 500;
@@ -69,14 +81,57 @@ export function useBypass() {
   const [enabledMap, setEnabledMap] = useState<Record<string, boolean>>(loadEnabled);
   const [defaultMap] = useState<Record<string, string>>(loadDefaults);
   const [rankingVersion, setRankingVersion] = useState(0);
+  const [dnsMap, setDnsMap] = useState<Record<string, TargetDnsState>>(loadTargetDnsMap);
+  const [testingDnsTarget, setTestingDnsTarget] = useState<string | null>(null);
   const logTotalRef = useRef(0);
+
+  const [customServices, setCustomServices] = useState<CustomService[]>(readCustomServices);
+  const reloadCustomServices = useCallback(() => {
+    setCustomServices(readCustomServices());
+  }, []);
 
   const groups = useMemo(() => buildGroups(presets), [presets]);
   const universalGroups = groups.filter((g) => isUniversal(g.target));
-  const specificGroups = groups.filter((g) => !isUniversal(g.target));
+  const specificGroups = useMemo(() => {
+    const builtin = groups.filter((g) => !isUniversal(g.target));
+    const fallbackPresets = builtin[0]?.presets || [];
+    const customs: PresetGroup[] = customServices.map((c) => ({
+      target: c.name,
+      presets: fallbackPresets.slice(0, 5),
+    }));
+    return [...builtin, ...customs];
+  }, [groups, customServices]);
   const hasUniversal = universalGroups.length > 0;
   const universalKnown = presets.length > 0;
-  const effectiveMode: ProfileMode = universalKnown && !hasUniversal ? "profiles" : profileMode;
+  const effectiveMode: ProfileMode = profileMode;
+
+  const [checkIntervalMinutes, setCheckIntervalMinutes] = useState(60);
+  const [nextCheckSeconds, setNextCheckSeconds] = useState(60 * 60);
+  const [lastCheckTime, setLastCheckTime] = useState<number | null>(null);
+  const [autoBlockedCount, setAutoBlockedCount] = useState<number>(() => {
+    return Object.values(enabledMap).filter(Boolean).length;
+  });
+  const [autoDirectCount, setAutoDirectCount] = useState<number>(() => {
+    return Math.max(0, specificGroups.length - Object.values(enabledMap).filter(Boolean).length);
+  });
+  const [warpFallbackTargets, setWarpFallbackTargets] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem("primebypass_warp_fallback");
+      return raw ? JSON.parse(raw) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const toggleWarpFallback = useCallback((target: string) => {
+    setWarpFallbackTargets((prev) => {
+      const next = prev.includes(target) ? prev.filter((t) => t !== target) : [...prev, target];
+      try {
+        localStorage.setItem("primebypass_warp_fallback", JSON.stringify(next));
+      } catch (_) {}
+      return next;
+    });
+  }, []);
 
   const chooseProfileMode = useCallback((next: ProfileMode) => {
     setProfileMode(next);
@@ -84,8 +139,19 @@ export function useBypass() {
   }, []);
 
   useEffect(() => {
-    if (universalKnown && !hasUniversal && profileMode === "all") chooseProfileMode("profiles");
-  }, [universalKnown, hasUniversal, profileMode, chooseProfileMode]);
+    settingsBridge()
+      .get()
+      .then((s) => {
+        const mins = s.checkIntervalMinutes || 60;
+        setCheckIntervalMinutes(mins);
+        setNextCheckSeconds(mins * 60);
+      })
+      .catch(() => undefined);
+  }, []);
+
+  useEffect(() => {
+    setAutoDirectCount(Math.max(0, specificGroups.length - Object.values(enabledMap).filter(Boolean).length));
+  }, [specificGroups.length, enabledMap]);
 
   const visibleProfiles = specificGroups.filter((group) => groupMatches(group, search));
   const enabledTargets = specificGroups.filter((group) => isEnabled(group.target, enabledMap)).map((g) => g.target);
@@ -133,13 +199,65 @@ export function useBypass() {
     };
   }, []);
 
-  const toggleGroup = useCallback((target: string) => {
-    setEnabledMap((prev) => {
-      const next = !isEnabled(target, prev);
-      saveEnabled(target, next);
-      return { ...prev, [target]: next };
-    });
-  }, []);
+  const syncHostsForTarget = useCallback(
+    async (target: string, enable: boolean, overrideIp?: string) => {
+      try {
+        const match = SERVICES.find(
+          (s) =>
+            s.title.toLowerCase() === target.toLowerCase() ||
+            s.id.toLowerCase() === target.toLowerCase(),
+        );
+        if (!match) return;
+        const fileData = await fetchHostsFile();
+        const currentRows = fileData.managed_rows || [];
+
+        let nextRows: [string, string][] = [];
+        if (enable) {
+          let ipToUse = overrideIp;
+          if (!ipToUse) {
+            const targetDns = dnsMap[target] || loadTargetDnsMap()[target];
+            if (targetDns?.lastResolvedIp) {
+              ipToUse = targetDns.lastResolvedIp;
+            } else if (targetDns?.providerId !== "system") {
+              const res = await resolveTargetDns(
+                target,
+                targetDns?.providerId || "auto",
+                match.domains,
+              );
+              ipToUse = res.lastResolvedIp;
+            }
+          }
+
+          const domainSet = new Set(match.domains);
+          nextRows = currentRows.filter(([d]) => !domainSet.has(d));
+          if (ipToUse) {
+            for (const domain of match.domains) {
+              nextRows.push([domain, ipToUse]);
+            }
+          }
+        } else {
+          const toRemove = new Set(match.domains);
+          nextRows = currentRows.filter(([d]) => !toRemove.has(d));
+        }
+        await applyHosts(nextRows, true);
+      } catch (e) {
+        console.warn("Hosts sync note:", (e as Error).message);
+      }
+    },
+    [dnsMap],
+  );
+
+  const toggleGroup = useCallback(
+    (target: string) => {
+      setEnabledMap((prev) => {
+        const next = !isEnabled(target, prev);
+        saveEnabled(target, next);
+        void syncHostsForTarget(target, next);
+        return { ...prev, [target]: next };
+      });
+    },
+    [syncHostsForTarget],
+  );
 
   const setAllProfiles = useCallback(
     (value: boolean) => {
@@ -147,10 +265,51 @@ export function useBypass() {
       for (const group of specificGroups) {
         next[group.target] = value;
         saveEnabled(group.target, value);
+        void syncHostsForTarget(group.target, value);
       }
       setEnabledMap((prev) => ({ ...prev, ...next }));
     },
-    [specificGroups],
+    [specificGroups, syncHostsForTarget],
+  );
+
+  const selectDns = useCallback(
+    async (target: string, providerId: DnsProviderId) => {
+      const match = SERVICES.find(
+        (s) =>
+          s.title.toLowerCase() === target.toLowerCase() ||
+          s.id.toLowerCase() === target.toLowerCase(),
+      );
+      const domains = match ? match.domains : [targetProbe(target)];
+      const res = await resolveTargetDns(target, providerId, domains);
+      setDnsMap((prev) => ({ ...prev, [target]: res }));
+      if (isEnabled(target, enabledMap)) {
+        await syncHostsForTarget(target, true, res.lastResolvedIp);
+      }
+    },
+    [enabledMap, syncHostsForTarget],
+  );
+
+  const testDns = useCallback(
+    async (target: string) => {
+      setTestingDnsTarget(target);
+      try {
+        const match = SERVICES.find(
+          (s) =>
+            s.title.toLowerCase() === target.toLowerCase() ||
+            s.id.toLowerCase() === target.toLowerCase(),
+        );
+        const current = dnsMap[target]?.providerId || "auto";
+        const domains = match ? match.domains : [targetProbe(target)];
+        const res = await resolveTargetDns(target, current, domains);
+        setDnsMap((prev) => ({ ...prev, [target]: res }));
+        if (isEnabled(target, enabledMap)) {
+          await syncHostsForTarget(target, true, res.lastResolvedIp);
+        }
+      } finally {
+        setTestingDnsTarget(null);
+      }
+    },
+    [dnsMap, enabledMap, syncHostsForTarget],
   );
 
   const chosenFor = useCallback(
@@ -309,16 +468,13 @@ export function useBypass() {
       const ready = await requestElevation();
       if (!ready) return;
     }
-    const activeGroups =
-      effectiveMode === "all"
-        ? universalGroups.slice(0, 1)
-        : specificGroups.filter((group) => isEnabled(group.target, enabledMap));
+    const activeGroups = specificGroups.filter((group) => isEnabled(group.target, enabledMap));
     if (activeGroups.length === 0) {
-      setError(
-        effectiveMode === "all"
-          ? "Ядро не отдало универсальный пресет — выберите «Точечно»"
-          : "Выберите хотя бы один сервис или переключитесь на «Все сайты»",
-      );
+      if (profileMode === "auto") {
+        await runAutoPick();
+        return;
+      }
+      setError("Выберите хотя бы один сервис или нажмите «Автоопределение блокировок»");
       return;
     }
     const names = [...new Set(activeGroups.map(chosenFor).filter(Boolean))];
@@ -340,7 +496,11 @@ export function useBypass() {
 
   async function runAutoPick() {
     const probes = specificGroups
-      .map((group) => ({ target: group.target, domain: targetProbe(group.target) }))
+      .map((group) => {
+        const custom = customServices.find((c) => c.name.toLowerCase() === group.target.toLowerCase());
+        const domain = custom && custom.domains[0] ? custom.domains[0] : targetProbe(group.target);
+        return { target: group.target, domain };
+      })
       .filter((item) => item.domain !== "");
     if (probes.length === 0) return;
     setAutoRunning(true);
@@ -379,11 +539,64 @@ export function useBypass() {
         saveEnabled(group.target, next[group.target]);
       }
       setEnabledMap(next);
-      chooseProfileMode("profiles");
+      // Параллельно подбираем лучший DNS (Cloudflare, Google, Quad9, AdGuard) для каждого сервиса
+      const updatedDnsMap = { ...dnsMap };
+      for (const item of probes) {
+        const match = SERVICES.find(
+          (s) =>
+            s.title.toLowerCase() === item.target.toLowerCase() ||
+            s.id.toLowerCase() === item.target.toLowerCase(),
+        );
+        const domains = match ? match.domains : [item.domain];
+        try {
+          const bench = await benchmarkAllDnsForDomains(domains);
+          updatedDnsMap[item.target] = bench.state;
+          saveTargetDns(item.target, bench.state);
+          if (next[item.target]) {
+            void syncHostsForTarget(item.target, true, bench.state.lastResolvedIp);
+          }
+        } catch {
+          // ignore
+        }
+      }
+      setDnsMap(updatedDnsMap);
+
+      // Уровень 3: Резервный канал через WARP для намертво заблокированных сервисов
+      const hardBlocked = probes
+        .filter((p) => results.some((r) => r.domain === p.domain && r.status === "failed"))
+        .map((p) => p.target);
+
+      setWarpFallbackTargets(hardBlocked);
+      try {
+        localStorage.setItem("primebypass_warp_fallback", JSON.stringify(hardBlocked));
+      } catch (_) {}
+
+      if (hardBlocked.length > 0) {
+        const warp = warpBridge();
+        if (warp.connect) {
+          warp.connect().catch(() => undefined);
+        }
+        if (warp.setSplitTunnel) {
+          const fallbackDomains = probes
+            .filter((p) => hardBlocked.includes(p.target))
+            .map((p) => p.domain);
+          warp.setSplitTunnel({
+            enabled: true,
+            domains: fallbackDomains,
+            mode: "include",
+          }).catch(() => undefined);
+        }
+      }
+
+      setAutoBlockedCount(picked.length);
+      setAutoDirectCount(Math.max(0, specificGroups.length - picked.length));
+      setLastCheckTime(Date.now());
+      setNextCheckSeconds(checkIntervalMinutes * 60);
+
       setAutoNote(
         picked.length > 0
-          ? `Автоматически определено: ${results.length - picked.length} сервисов идут напрямую (максимальная скорость), а для ${picked.length} заблокированных (${picked.join(", ")}) включены лучшие профили обхода.`
-          : "Все сервисы работают напрямую без блокировки — обход не требуется.",
+          ? `Авто-подбор завершён: найден лучший профиль и DNS для ${picked.length} заблокированных сервисов (${picked.join(", ")})${hardBlocked.length > 0 ? `. Для ${hardBlocked.length} задействован резерв WARP (${hardBlocked.join(", ")})` : ""}.`
+          : "Все сервисы доступны напрямую без блокировки — обход не требуется.",
       );
 
       // Если обход уже работал, сразу перезапускаем его с новым оптимизированным набором
@@ -404,6 +617,20 @@ export function useBypass() {
       setAutoRunning(false);
     }
   }
+
+  useEffect(() => {
+    if (profileMode !== "auto") return;
+    const interval = setInterval(() => {
+      setNextCheckSeconds((prev) => {
+        if (prev <= 1) {
+          void runAutoPick();
+          return checkIntervalMinutes * 60;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [profileMode, checkIntervalMinutes]);
 
   useEffect(() => {
     let restart = false;
@@ -432,6 +659,12 @@ export function useBypass() {
       ?.takeAutostart()
       .then((flag) => flag && setAutostart(true))
       .catch(() => undefined);
+    settingsBridge()
+      .get()
+      .then((s) => {
+        if (s.autoBypass) setAutostart(true);
+      })
+      .catch(() => undefined);
   }, []);
 
   useEffect(() => {
@@ -458,6 +691,16 @@ export function useBypass() {
     hasUniversal,
     universalKnown,
     effectiveMode,
+    profileMode,
+    customServices,
+    reloadCustomServices,
+    warpFallbackTargets,
+    toggleWarpFallback,
+    checkIntervalMinutes,
+    nextCheckSeconds,
+    lastCheckTime,
+    autoBlockedCount,
+    autoDirectCount,
     chooseProfileMode,
     search,
     setSearch,
@@ -477,6 +720,10 @@ export function useBypass() {
     setQnum,
     mode,
     setMode,
+    dnsMap,
+    selectDns,
+    testDns,
+    testingDnsTarget,
     status,
     running,
     busy,

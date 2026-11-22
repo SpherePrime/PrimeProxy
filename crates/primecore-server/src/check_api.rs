@@ -139,9 +139,10 @@ pub struct RealProber;
 impl SiteProber for RealProber {
     fn probe(&self, domain: &str) -> ProbeResult {
         let client = match reqwest::blocking::Client::builder()
-            .user_agent("PrimeBypass-BlockCheck/1.0")
+            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
             .connect_timeout(PROBE_TIMEOUT)
             .timeout(PROBE_TIMEOUT)
+            .redirect(reqwest::redirect::Policy::limited(5))
             .build()
         {
             Ok(client) => client,
@@ -161,7 +162,11 @@ impl SiteProber for RealProber {
                 std::thread::sleep(RETRY_PAUSE);
             }
             let started = std::time::Instant::now();
-            match client.head(format!("https://{domain}/")).send() {
+            let req = client
+                .get(format!("https://{domain}/"))
+                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                .header("Accept-Language", "ru,en;q=0.9");
+            match req.send() {
                 Ok(response) => {
                     let ms = started.elapsed().as_millis() as u64;
                     let code = response.status().as_u16();

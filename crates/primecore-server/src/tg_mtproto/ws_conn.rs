@@ -218,14 +218,22 @@ impl WsReader {
                     self.buffer.drain(..frame.consumed);
                     match frame.opcode {
                         OP_BINARY | OP_TEXT => {
-                            if self.fragments.is_empty() {
-                                return Ok(Some(frame.payload));
+                            if frame.fin {
+                                if self.fragments.is_empty() {
+                                    return Ok(Some(frame.payload));
+                                }
+                                self.fragments.extend(frame.payload);
+                                return Ok(Some(std::mem::take(&mut self.fragments)));
+                            } else {
+                                self.fragments.clear();
+                                self.fragments.extend(frame.payload);
                             }
-                            self.fragments.extend(frame.payload);
-                            return Ok(Some(std::mem::take(&mut self.fragments)));
                         }
                         OP_CONT => {
                             self.fragments.extend(frame.payload);
+                            if frame.fin {
+                                return Ok(Some(std::mem::take(&mut self.fragments)));
+                            }
                         }
                         OP_PING => {
                             let pong = encode_frame(OP_PONG, &frame.payload);

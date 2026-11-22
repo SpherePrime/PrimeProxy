@@ -17,13 +17,12 @@ export interface ProfileScore {
 const TOP_LIMIT = 5;
 
 // Специализация пресетов под категории приложений:
-// возвращает базовую оценку задержки (мс), бонус приоритета и текстовый тег.
+// возвращает базовую оценку задержки (мс), бонус приоритета и текстовый тег (без эмодзи).
 function evaluatePresetSuitability(
   target: string,
   preset: PresetInfo,
 ): { baseLatency: number; bonus: number; tag: string } {
   const name = preset.name.toLowerCase();
-  const desc = (preset.description || "").toLowerCase();
   const targetLower = target.toLowerCase();
 
   // 1. ИГРОВЫЕ СЕРВИСЫ: критичен ультранизкий пинг и корректная работа UDP
@@ -39,28 +38,28 @@ function evaluatePresetSuitability(
 
   if (isGame) {
     if (name.includes("epicgames") || (name.includes("epic") && !name.includes("dead by daylight"))) {
-      return { baseLatency: 28, bonus: -350, tag: "⚡ Epic Games" };
+      return { baseLatency: 28, bonus: -8, tag: "Epic Games" };
     }
     if (name.includes("gaming") || (name.includes("game filter") && !name.includes("dead by daylight"))) {
-      return { baseLatency: 28, bonus: -300, tag: "⚡ Игровой (низкий пинг)" };
+      return { baseLatency: 28, bonus: -6, tag: "Игровой (низкий пинг)" };
     }
     if (name.includes("riot") || name.includes("valorant")) {
-      return { baseLatency: 30, bonus: -280, tag: "⚡ Riot / Valorant" };
+      return { baseLatency: 30, bonus: -5, tag: "Riot / Valorant" };
     }
     if (name.includes("send + syndata") || name.includes("syndata")) {
-      return { baseLatency: 35, bonus: -220, tag: "⚡ Fast UDP" };
+      return { baseLatency: 35, bonus: -4, tag: "Fast UDP" };
     }
     if (name.includes("universal v5") || (name.includes("universal") && name.includes("v5"))) {
-      return { baseLatency: 36, bonus: -200, tag: "Универсальный" };
+      return { baseLatency: 36, bonus: -3, tag: "Универсальный" };
     }
     if (name.includes("dead by daylight")) {
-      return { baseLatency: 45, bonus: -50, tag: "Игровой" };
+      return { baseLatency: 45, bonus: 0, tag: "Игровой" };
     }
     if (name.includes("multisplit")) {
-      return { baseLatency: 48, bonus: -100, tag: "Низкая задержка" };
+      return { baseLatency: 48, bonus: 0, tag: "Низкая задержка" };
     }
     if (name.includes("circular")) {
-      return { baseLatency: 95, bonus: 200, tag: "Тяжёлый десинк" };
+      return { baseLatency: 95, bonus: 10, tag: "Тяжёлый десинк" };
     }
     return { baseLatency: 55, bonus: 0, tag: "Стандартный" };
   }
@@ -68,16 +67,16 @@ function evaluatePresetSuitability(
   // 2. DISCORD (голос, видео, STUN)
   if (targetLower.includes("discord")) {
     if (name.includes("discord_urgent_sni") || name.includes("urgent")) {
-      return { baseLatency: 32, bonus: -400, tag: "⚡ Быстрый голосовой" };
+      return { baseLatency: 32, bonus: -8, tag: "Быстрый голосовой" };
     }
     if (name.includes("stun") || name.includes("multisplit_stun")) {
-      return { baseLatency: 36, bonus: -350, tag: "⚡ STUN / Voice" };
+      return { baseLatency: 36, bonus: -6, tag: "STUN / Voice" };
     }
     if (name.includes("media") || name.includes("discord_media")) {
-      return { baseLatency: 40, bonus: -250, tag: "Медиа / Стримы" };
+      return { baseLatency: 40, bonus: -4, tag: "Медиа / Стримы" };
     }
     if (name.includes("multisplit")) {
-      return { baseLatency: 45, bonus: -150, tag: "Низкая задержка" };
+      return { baseLatency: 45, bonus: 0, tag: "Низкая задержка" };
     }
     return { baseLatency: 55, bonus: 0, tag: "Стандартный" };
   }
@@ -85,13 +84,13 @@ function evaluatePresetSuitability(
   // 3. TELEGRAM И WHATSAPP
   if (targetLower.includes("telegram") || targetLower.includes("whatsapp")) {
     if (name === "default multisplit_sni" || (name.includes("multisplit_sni") && !name.includes("game filter"))) {
-      return { baseLatency: 32, bonus: -420, tag: "⚡ TLS Multisplit SNI" };
+      return { baseLatency: 32, bonus: -8, tag: "TLS Multisplit SNI" };
     }
     if (name === "universal v5" || (name.includes("universal") && name.includes("v5"))) {
-      return { baseLatency: 34, bonus: -360, tag: "Универсальный" };
+      return { baseLatency: 34, bonus: -6, tag: "Универсальный" };
     }
     if (name.includes("fake_tls_auto") || name.includes("faketls")) {
-      return { baseLatency: 38, bonus: -250, tag: "Fake TLS Auto" };
+      return { baseLatency: 38, bonus: -4, tag: "Fake TLS Auto" };
     }
     return { baseLatency: 50, bonus: 0, tag: "Стандартный" };
   }
@@ -99,35 +98,35 @@ function evaluatePresetSuitability(
   // 4. СОЦСЕТИ META (Facebook, Instagram)
   if (targetLower.includes("facebook") || targetLower.includes("instagram")) {
     if (name === "default multisplit_sni" || (name.includes("multisplit_sni") && !name.includes("game filter"))) {
-      return { baseLatency: 32, bonus: -450, tag: "⚡ Проверенный TLS SNI (Meta)" };
+      return { baseLatency: 32, bonus: -8, tag: "Проверенный TLS SNI" };
     }
     if (name === "universal v5" || (name.includes("universal") && name.includes("v5"))) {
-      return { baseLatency: 34, bonus: -380, tag: "Универсальный" };
+      return { baseLatency: 34, bonus: -6, tag: "Универсальный" };
     }
     if (name.includes("fake_tls_auto") || name.includes("faketls")) {
-      return { baseLatency: 40, bonus: -250, tag: "Fake TLS Auto" };
+      return { baseLatency: 40, bonus: -4, tag: "Fake TLS Auto" };
     }
     return { baseLatency: 55, bonus: 0, tag: "Стандартный" };
   }
 
-  // 3. ВИДЕО И СТРИМИНГ: YouTube, Twitch — важен высокий битрейт и CDN
+  // 5. ВИДЕО И СТРИМИНГ: YouTube, Twitch
   if (targetLower.includes("youtube") || targetLower.includes("twitch")) {
     if (name.includes("ytdisbystro") || name.includes("bystro")) {
-      return { baseLatency: 34, bonus: -300, tag: "⚡ Быстрый поток" };
+      return { baseLatency: 34, bonus: -6, tag: "Быстрый поток" };
     }
     if (name.includes("multisplit_sni") || name.includes("hostfakesplit")) {
-      return { baseLatency: 40, bonus: -220, tag: "⚡ Оптимальный RTT" };
+      return { baseLatency: 40, bonus: -4, tag: "Оптимальный RTT" };
     }
     if (name.includes("fake_tls_auto")) {
-      return { baseLatency: 48, bonus: -150, tag: "Стабильный" };
+      return { baseLatency: 48, bonus: -2, tag: "Стабильный" };
     }
     if (name.includes("v3") || name.includes("v2") || name.includes("v1")) {
-      return { baseLatency: 55, bonus: -80, tag: "Проверенный" };
+      return { baseLatency: 55, bonus: 0, tag: "Проверенный" };
     }
     return { baseLatency: 65, bonus: 0, tag: "Стандартный" };
   }
 
-  // 4. ИИ-СЕРВИСЫ И ОБЛАКА: ChatGPT, Anthropic, Gemini, DeepSeek, Cloudflare, GitHub
+  // 6. ИИ-СЕРВИСЫ И ОБЛАКА: ChatGPT, Anthropic, Gemini, DeepSeek, Cloudflare, GitHub
   if (
     targetLower.includes("chatgpt") ||
     targetLower.includes("anthropic") ||
@@ -137,68 +136,62 @@ function evaluatePresetSuitability(
     targetLower.includes("cloudflare")
   ) {
     if (name.includes("multisplit") || name.includes("hostfakesplit")) {
-      return { baseLatency: 38, bonus: -250, tag: "⚡ Быстрый API" };
+      return { baseLatency: 38, bonus: -6, tag: "Быстрый API" };
     }
     if (name.includes("fake_tls") || name.includes("faketls")) {
-      return { baseLatency: 46, bonus: -180, tag: "Стабильный" };
+      return { baseLatency: 46, bonus: -3, tag: "Стабильный" };
     }
     return { baseLatency: 55, bonus: 0, tag: "Стандартный" };
   }
 
-  // 5. ТОРРЕНТЫ И МУЗЫКА (SoundCloud, Rutracker, Rutor):
+  // 7. ТОРРЕНТЫ И МУЗЫКА (SoundCloud, Rutracker, Rutor)
   if (targetLower.includes("soundcloud") || targetLower.includes("торренты")) {
     if (name.includes("default multisplit_sni") && !name.includes("game filter")) {
-      return { baseLatency: 30, bonus: -500, tag: "⚡ Проверенный TLS SNI" };
+      return { baseLatency: 30, bonus: -8, tag: "Проверенный TLS SNI" };
     }
     if (name.includes("multisplit_sni")) {
-      return { baseLatency: 34, bonus: -400, tag: "⚡ Быстрый TLS SNI" };
+      return { baseLatency: 34, bonus: -6, tag: "Быстрый TLS SNI" };
     }
     if ((name.includes("universal") && name.includes("v5")) || name === "universal v5") {
-      return { baseLatency: 35, bonus: -350, tag: "Универсальный" };
+      return { baseLatency: 35, bonus: -5, tag: "Универсальный" };
     }
     if (name.includes("fake_tls_auto") || name.includes("faketls")) {
-      return { baseLatency: 42, bonus: -250, tag: "Стабильный Fake TLS" };
-    }
-    if (name.includes("game filter")) {
-      return { baseLatency: 75, bonus: 400, tag: "Не для веб-трекеров" };
+      return { baseLatency: 42, bonus: -3, tag: "Стабильный Fake TLS" };
     }
     return { baseLatency: 50, bonus: 0, tag: "Стандартный" };
   }
 
-  // 6. ДЛЯ ВСЕХ ОСТАЛЬНЫХ / УНИВЕРСАЛЬНЫХ («Все сайты», «Общий»)
+  // 8. ДЛЯ ВСЕХ ОСТАЛЬНЫХ / УНИВЕРСАЛЬНЫХ («Все сайты», «Общий»)
   if (targetLower === "все сайты" || targetLower === "общий") {
     if (name === "universal v5" || (name.includes("universal") && name.includes("v5"))) {
-      return { baseLatency: 32, bonus: -600, tag: "★ Флагманский универсальный (все сайты)" };
+      return { baseLatency: 32, bonus: -8, tag: "Флагманский универсальный" };
     }
     if (
       name === "default multisplit_sni" ||
       (name.includes("default multisplit_sni") && !name.includes("game filter"))
     ) {
-      return { baseLatency: 34, bonus: -500, tag: "★ Полное покрытие (SoundCloud, Rutracker, Discord)" };
+      return { baseLatency: 34, bonus: -6, tag: "Полное покрытие" };
     }
     if (name.includes("circular") && name.includes("v2")) {
-      return { baseLatency: 38, bonus: -400, tag: "Адаптивный circular v2" };
+      return { baseLatency: 38, bonus: -4, tag: "Адаптивный circular v2" };
     }
     if (name.includes("circular")) {
-      return { baseLatency: 42, bonus: -300, tag: "Адаптивный circular" };
+      return { baseLatency: 42, bonus: -3, tag: "Адаптивный circular" };
     }
     if (name.includes("fake_tls_auto_11") || name.includes("fake_tls_auto")) {
-      return { baseLatency: 44, bonus: -250, tag: "Fake TLS Auto" };
-    }
-    if (name.includes("game filter")) {
-      return { baseLatency: 80, bonus: 500, tag: "Только для игр" };
+      return { baseLatency: 44, bonus: -2, tag: "Fake TLS Auto" };
     }
     return { baseLatency: 55, bonus: 0, tag: "Базовый" };
   }
 
   if (name.includes("universal") || name.includes("v5")) {
-    return { baseLatency: 50, bonus: -200, tag: "Универсальный" };
+    return { baseLatency: 50, bonus: -4, tag: "Универсальный" };
   }
   if (name.includes("game filter")) {
-    return { baseLatency: 40, bonus: -100, tag: "Фильтр трафика" };
+    return { baseLatency: 40, bonus: -2, tag: "Фильтр трафика" };
   }
   if (name.includes("default") || name.includes("general")) {
-    return { baseLatency: 55, bonus: -50, tag: "Базовый" };
+    return { baseLatency: 55, bonus: 0, tag: "Базовый" };
   }
 
   return { baseLatency: 70, bonus: 0, tag: "Запасной" };
@@ -209,17 +202,20 @@ function storageKeyForTarget(target: string): string {
   return `pp.top5.${target}`;
 }
 
-// Расчёт общего балла качества (чем меньше, тем лучше)
+// Расчёт общего балла качества (чем меньше, тем лучше).
+// Задержка — абсолютный приоритет! 40 мс ВСЕГДА лучше 180 мс!
 function calculateScore(item: {
   latencyMs: number;
   status: "ok" | "slow" | "failed";
   failCount: number;
   bonus: number;
 }): number {
-  let score = item.latencyMs + item.bonus;
-  if (item.status === "failed") score += 10000;
-  if (item.status === "slow") score += 300;
-  score += item.failCount * 2500;
+  let score = item.latencyMs * 100;
+  // Бонус — лишь микро-приоритет при равной задержке
+  score += Math.max(-10, Math.min(10, item.bonus));
+  if (item.status === "failed") score += 500000;
+  if (item.status === "slow") score += 10000;
+  score += item.failCount * 100000;
   return Math.round(score);
 }
 
@@ -247,17 +243,14 @@ export function saveStoredTop5(target: string, top5: ProfileScore[]): void {
 
 /**
  * Строит или возвращает сохранённый Топ-5 профилей для конкретного приложения.
- * Профили сортируются по качеству (задержка + пригодность для приложения + отсутствие сбоев).
- * Профиль с рангом 1 является наилучшим (№1) для этого приложения.
+ * Профили строго ранжируются по реальной задержке (меньше задержка -> выше ранг).
  */
 export function getTop5Profiles(target: string, availablePresets: PresetInfo[]): ProfileScore[] {
   if (availablePresets.length === 0) return [];
 
-  // Проверяем, есть ли уже сохранённый топ в localStorage
   const stored = loadStoredTop5(target);
   const availableNames = new Set(availablePresets.map((p) => p.name));
 
-  // Получаем текущий выбранный пресет из дефолтов
   let savedDefault = "";
   try {
     savedDefault = localStorage.getItem(`pp.def.${target}`) || "";
@@ -266,10 +259,10 @@ export function getTop5Profiles(target: string, availablePresets: PresetInfo[]):
   }
 
   if (stored && stored.length > 0) {
-    // Оставляем только те, что реально присутствуют в доступных пресетах
     const valid = stored.filter((item) => availableNames.has(item.name));
     if (valid.length >= Math.min(TOP_LIMIT, availablePresets.length)) {
-      // Актуализируем флаг isDefault
+      // Всегда сортируем по качеству/задержке
+      valid.sort((a, b) => a.score - b.score);
       const currentDefault = savedDefault || valid[0]?.name;
       const refreshed = valid.map((item, idx) => ({
         ...item,
@@ -302,7 +295,6 @@ export function getTop5Profiles(target: string, availablePresets: PresetInfo[]):
     });
   }
 
-  // Сортируем по вычисленному баллу
   candidates.sort((a, b) => {
     const scoreA = calculateScore({
       latencyMs: a.baseLatency,
@@ -341,8 +333,6 @@ export function getTop5Profiles(target: string, availablePresets: PresetInfo[]):
     };
   });
 
-  // Если выбранный пользователем профиль не попал в топ-5 (например, редкий ручной выбор),
-  // ставим первый как default
   if (!topList.some((t) => t.isDefault) && topList.length > 0) {
     topList[0].isDefault = true;
   }
@@ -393,9 +383,7 @@ export interface FailoverResult {
 }
 
 /**
- * Обработка сбоя профиля:
- * Фиксирует сбой текущего профиля (№1), увеличивает failCount, пересчитывает рейтинг,
- * и автоматически переключается на 2-й самый лучший профиль из сохранённого Топ-5!
+ * Обработка сбоя профиля: переключается на следующий лучший профиль из сохранённого Топ-5.
  */
 export function reportProfileFailure(
   target: string,
@@ -405,29 +393,20 @@ export function reportProfileFailure(
   const currentTop5 = getTop5Profiles(target, availablePresets);
   if (currentTop5.length <= 1) return null;
 
-  // Находим сбойный профиль
   const failedItem = currentTop5.find((p) => p.name === failedPresetName);
-  if (!failedItem) {
-    // Если его нет в топ-5, берём первый активный
-    return null;
-  }
+  if (!failedItem) return null;
 
-  // Обновляем параметры сбойного профиля
   failedItem.failCount += 1;
   failedItem.status = "failed";
-  failedItem.latencyMs += 150; // штраф за сбой
+  failedItem.latencyMs += 200;
   failedItem.score = calculateScore({
     latencyMs: failedItem.latencyMs,
     status: failedItem.status,
     failCount: failedItem.failCount,
-    bonus: 500,
+    bonus: 50,
   });
 
-  // Пересортировываем список: профили со сбоем уходят вниз,
-  // следующий лучший профиль (прежний №2) поднимается наверх!
   const sorted = [...currentTop5].sort((a, b) => a.score - b.score);
-
-  // Переназначаем ранги 1..5
   const newBest = sorted[0];
   const reindexed = sorted.map((item, idx) => ({
     ...item,
@@ -435,7 +414,6 @@ export function reportProfileFailure(
     isDefault: item.name === newBest.name,
   }));
 
-  // Сохраняем новый выбор как дефолт
   try {
     localStorage.setItem(`pp.def.${target}`, newBest.name);
   } catch {
@@ -455,7 +433,7 @@ export function reportProfileFailure(
 
 /**
  * Обновление замеренной задержки для профилей на основе результатов реальных сетевых проб (/api/check/sites).
- * При получении низкого пинга (например, 28 мс для игры) профиль поднимается в топе!
+ * При получении низкого пинга (например, 40 мс) профиль гарантированно поднимается на №1 и становится активным!
  */
 export function applyMeasuredLatency(
   target: string,
@@ -485,15 +463,22 @@ export function applyMeasuredLatency(
     });
   }
 
-  // Пересортировываем
+  // Пересортировываем: наименьшая задержка/score наверх!
   const sorted = [...currentTop5].sort((a, b) => a.score - b.score);
   if (sorted.length === 0) return [];
-  const defaultName = sorted.find((p) => p.isDefault)?.name || sorted[0]?.name || "";
+
+  // Автоматически переключаем активный профиль на самый быстрый (№1)!
+  const fastest = sorted[0];
+  try {
+    localStorage.setItem(`pp.def.${target}`, fastest.name);
+  } catch {
+    // ignore
+  }
 
   const refreshed = sorted.map((item, idx) => ({
     ...item,
     rank: idx + 1,
-    isDefault: item.name === defaultName,
+    isDefault: item.name === fastest.name,
   }));
 
   saveStoredTop5(target, refreshed);
@@ -508,32 +493,28 @@ export function updateAllRankingsFromCheckResults(
   targets: string[],
   presets: PresetInfo[],
 ): Record<string, ProfileScore[]> {
+  const result: Record<string, ProfileScore[]> = {};
   const resultMap = new Map<string, SiteCheckResult>();
-  for (const r of results) {
-    resultMap.set(r.domain, r);
+  for (const item of results) {
+    resultMap.set(item.domain.toLowerCase(), item);
   }
 
-  const updatedMap: Record<string, ProfileScore[]> = {};
-
   for (const target of targets) {
-    const probe = targetProbe(target);
-    const check = probe ? resultMap.get(probe) : undefined;
-    const targetPresets = presets.filter(
-      (p) => (p.targets && p.targets.includes(target)) || isUniversal(p.name),
-    );
-    if (targetPresets.length === 0) continue;
-
-    const currentTop = getTop5Profiles(target, targetPresets);
-    const active = currentTop.find((p) => p.isDefault) || currentTop[0];
-
-    if (check && active) {
-      const ms = typeof check.ms === "number" && check.ms > 0 ? check.ms : check.status === "ok" ? 35 : 180;
-      const updated = applyMeasuredLatency(target, active.name, ms, check.status, targetPresets);
-      updatedMap[target] = updated;
+    const probeDomain = targetProbe(target);
+    const check = resultMap.get(probeDomain.toLowerCase());
+    if (check && check.ms !== null) {
+      const top5 = getTop5Profiles(target, presets);
+      const active = top5.find((p) => p.isDefault) || top5[0];
+      if (active) {
+        const status = check.ok ? "ok" : "failed";
+        result[target] = applyMeasuredLatency(target, active.name, check.ms, status, presets);
+      } else {
+        result[target] = top5;
+      }
     } else {
-      updatedMap[target] = currentTop;
+      result[target] = getTop5Profiles(target, presets);
     }
   }
 
-  return updatedMap;
+  return result;
 }

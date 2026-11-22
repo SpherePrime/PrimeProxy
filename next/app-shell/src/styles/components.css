@@ -505,29 +505,31 @@
 
 .notice {
   display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 12px 15px;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
   border: 1px solid var(--line);
   border-radius: var(--r-md);
   background: rgba(255, 255, 255, 0.03);
   color: var(--text-dim);
   font-size: 13.5px;
-  line-height: 1.5;
+  line-height: 1.4;
 }
 
 .notice > svg {
   flex-shrink: 0;
-  margin-top: 1px;
 }
 
 .notice__body {
   flex: 1;
   min-width: 0;
+  display: flex;
+  align-items: center;
 }
 
 .notice__actions {
   display: flex;
+  align-items: center;
   gap: 8px;
   flex-shrink: 0;
 }
@@ -1619,4 +1621,47 @@
   color: var(--text-mute);
   font-size: 12px;
   line-height: 1.4;
+}
+
+/* Компактный вариант дропдауна для карточек и вложенных панелей */
+.dropdown--sm .dropdown__trigger {
+  height: 32px;
+  padding: 0 10px;
+  font-size: 12px;
+  border-radius: var(--r-sm);
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.dropdown--sm .dropdown__menu {
+  border-radius: 10px;
+  padding: 4px;
+  max-height: 240px;
+  z-index: 60;
+}
+
+.dropdown--sm .dropdown__option {
+  padding: 6px 8px;
+  font-size: 12px;
+  border-radius: 6px;
+}
+
+.dropdown--sm .dropdown__label {
+  font-size: 12px;
+}
+
+.dropdown--sm .dropdown__hint {
+  font-size: 11px;
+}
+
+/* Глобальное оформление для любых нативных селектов */
+select,
+option {
+  color-scheme: dark;
+  background-color: #17181f;
+  color: #f0f0f5;
+}
+
+option:checked {
+  background-color: var(--accent);
+  color: #ffffff;
 }

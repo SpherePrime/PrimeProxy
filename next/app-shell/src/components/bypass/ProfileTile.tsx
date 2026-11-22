@@ -1,9 +1,18 @@
 import { useState } from "react";
-import { IconBolt, IconChevronDown, IconWarning } from "../Icons";
+import { SERVICES } from "../../data/hostsServices";
+import { IconBolt, IconChevronDown, IconGlobe, IconRefresh, IconWarning } from "../Icons";
 import { ServiceBadge } from "../ServiceBadge";
+import { Dropdown } from "../ui/Dropdown";
 import { Switch } from "../ui/Switch";
 import { PresetGroup, targetDescription } from "./presetCatalog";
 import { ProfileScore } from "./profileRanking";
+import { DNS_PROVIDERS, DnsProviderId, TargetDnsState } from "./targetDns";
+
+const DNS_OPTIONS = DNS_PROVIDERS.map((p) => ({
+  value: p.id,
+  label: p.label,
+  hint: p.desc,
+}));
 
 interface ProfileTileProps {
   group: PresetGroup;
@@ -14,6 +23,11 @@ interface ProfileTileProps {
   activePreset: string;
   onSelectPreset: (target: string, presetName: string) => void;
   onFailover: (target: string) => void;
+  dnsState?: TargetDnsState;
+  onSelectDns?: (target: string, providerId: DnsProviderId) => void;
+  onTestDns?: (target: string) => void;
+  testingDns?: boolean;
+  isWarpFallback?: boolean;
 }
 
 export function ProfileTile({
@@ -25,24 +39,48 @@ export function ProfileTile({
   activePreset,
   onSelectPreset,
   onFailover,
+  dnsState,
+  onSelectDns,
+  onTestDns,
+  testingDns,
+  isWarpFallback,
 }: ProfileTileProps) {
   const [isOpen, setIsOpen] = useState(false);
 
+  // Проверяем, есть ли соответствие в списке известных сервисов для точечного DNS
+  const hasHostsSync = SERVICES.some(
+    (s) =>
+      s.title.toLowerCase() === group.target.toLowerCase() ||
+      s.id.toLowerCase() === group.target.toLowerCase(),
+  );
+
   const activeItem = top5.find((p) => p.name === activePreset) || top5[0];
-  const latency = activeItem?.latencyMs ?? 35;
-  const rank = activeItem?.rank ?? 1;
+  const latency = activeItem ? activeItem.latencyMs : 0;
+  const rank = activeItem ? activeItem.rank : 1;
 
   const latencyTone =
-    activeItem?.status === "failed"
-      ? "tone-fail"
-      : latency <= 45
-        ? "tone-ok"
-        : latency <= 85
-          ? "tone-warn"
-          : "tone-fail";
+    latency <= 45 ? "tone-ok" : latency <= 85 ? "tone-warn" : "tone-fail";
+
+  const currentDns = dnsState?.providerId || "auto";
+  const dnsDef = DNS_PROVIDERS.find((p) => p.id === currentDns) || DNS_PROVIDERS[0];
+  const dnsLatency = dnsState?.lastLatencyMs;
+  const dnsIp = dnsState?.lastResolvedIp;
+
+  const dnsTone =
+    typeof dnsLatency === "number"
+      ? dnsLatency <= 35
+        ? "chip--ok"
+        : dnsLatency <= 80
+          ? "chip--warn"
+          : "chip--fail"
+      : "chip--mute";
 
   return (
-    <article className={`tile ${enabled ? "is-on" : ""} ${isOpen ? "is-open" : ""}`}>
+    <article
+      className={`tile ${enabled ? "is-on" : ""} ${isOpen ? "is-open" : ""}`}
+      tabIndex={0}
+      aria-label={`${group.target}: ${enabled ? "включено" : "выключено"}`}
+    >
       <div className="tile__row">
         <button
           type="button"
@@ -53,12 +91,36 @@ export function ProfileTile({
         >
           <ServiceBadge name={group.target} size={36} />
           <span className="tile__text">
-            <span className="tile__name">{group.target}</span>
+            <span className="tile__name">
+              {group.target}
+              {hasHostsSync && (
+                <span className="chip chip--xs chip--hosts" title="Точечная DNS-маршрутизация и DPI-десинк">
+                  DPI + DNS
+                </span>
+              )}
+              {isWarpFallback && (
+                <span
+                  className="chip chip--xs chip--hosts"
+                  style={{ borderColor: "rgba(238, 133, 12, 0.4)", color: "#EE850C", background: "rgba(238, 133, 12, 0.12)" }}
+                  title="Активирован резервный туннель Cloudflare WARP для обхода жесткой IP-блокировки"
+                >
+                  WARP Резерв
+                </span>
+              )}
+            </span>
             <span className="tile__desc">
               {enabled && activeItem ? (
                 <>
-                  <span className={`tile__top5-latency ${latencyTone}`}>⚡ {latency} мс</span> ·{" "}
-                  <span title={activeItem.name}>№{rank} {activeItem.name}</span>
+                  <span className={`tile__top5-latency ${latencyTone}`}>
+                    <IconBolt size={11} /> {latency} мс
+                  </span>{" "}
+                  · <span title={activeItem.name}>№{rank} {activeItem.name}</span>
+                  {typeof dnsLatency === "number" && (
+                    <span className={`tile__dns-badge ${dnsTone}`} title={`DNS: ${dnsDef.label}`}>
+                      {" "}· <IconGlobe size={11} /> {dnsDef.id === "auto" ? "Авто-DNS" : dnsDef.label.split(" ")[0]} ({dnsLatency} мс)
+                    </span>
+                  )}
+                  {activeItem.tag && <span className="tile__tag-badge"> · {activeItem.tag}</span>}
                 </>
               ) : (
                 targetDescription(group.target)
@@ -71,7 +133,7 @@ export function ProfileTile({
           type="button"
           className={`tile__top-toggle ${isOpen ? "is-active" : ""}`}
           onClick={() => setIsOpen((prev) => !prev)}
-          title={`Показать топ-5 профилей для ${group.target}`}
+          title={`Настройка профиля и DNS для ${group.target}`}
           aria-expanded={isOpen}
         >
           <span>Топ-5</span>
@@ -88,8 +150,9 @@ export function ProfileTile({
 
       {isOpen && (
         <div className="tile__top5-body">
+          {/* Секция 1: Топ-5 пресетов winws */}
           <div className="tile__top5-head">
-            <span>Топ-5 лучших профилей под {group.target}</span>
+            <span>Топ-5 лучших профилей обхода под {group.target}</span>
             <span className="chip chip--sm">фолбэк: авто</span>
           </div>
 
@@ -112,7 +175,7 @@ export function ProfileTile({
                 >
                   <div className="tile__top5-info">
                     <span className={`tile__top5-rank ${profile.rank === 1 ? "is-first" : ""}`}>
-                      {profile.rank === 1 ? "★ 1" : profile.rank}
+                      {profile.rank}
                     </span>
                     <span className="tile__top5-name" title={profile.name}>
                       {profile.name}
@@ -122,7 +185,7 @@ export function ProfileTile({
 
                   <div className="tile__top5-meta">
                     <span className={`tile__top5-latency ${pTone}`} title="Задержка">
-                      ⚡ {profile.latencyMs} мс
+                      <IconBolt size={11} /> {profile.latencyMs} мс
                     </span>
                     {profile.failCount > 0 && (
                       <span className="chip chip--fail chip--sm" title="Число зафиксированных сбоев">
@@ -158,6 +221,66 @@ export function ProfileTile({
               <IconWarning size={13} />
               <span>Сбой? Переключить на №2</span>
             </button>
+          </div>
+
+          {/* Секция 2: Точечная DNS-маршрутизация для сервиса */}
+          <div className="tile__dns-box">
+            <div className="tile__dns-header">
+              <div className="tile__dns-title">
+                <IconGlobe size={14} />
+                <span>DNS-сервер для {group.target}</span>
+              </div>
+              <div className="tile__dns-status">
+                {typeof dnsLatency === "number" && (
+                  <span className={`chip chip--sm ${dnsTone}`}>
+                    {dnsLatency} мс
+                  </span>
+                )}
+                {dnsIp && (
+                  <span className="chip chip--sm chip--mute" title={`Чистый IP сервиса: ${dnsIp}`}>
+                    IP: {dnsIp}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <p className="tile__dns-note">
+              Направляет DNS именно к этому сайту без глобальной смены DNS на сетевой карте.
+            </p>
+
+            <div className="tile__dns-controls">
+              <div className="tile__dns-select-wrap">
+                <Dropdown
+                  value={currentDns}
+                  options={DNS_OPTIONS}
+                  onChange={(val) => onSelectDns?.(group.target, val as DnsProviderId)}
+                  label={`DNS для ${group.target}`}
+                  disabled={disabled}
+                  size="sm"
+                />
+              </div>
+
+              <button
+                type="button"
+                className="btn btn--outline btn--xs"
+                onClick={() => onTestDns?.(group.target)}
+                disabled={disabled || testingDns}
+                title="Проверить отклик DNS и разрешить чистый IP для сервиса"
+              >
+                {testingDns ? <span className="spinner spinner--sm" /> : <IconRefresh size={12} />}
+                <span>Проверить DNS</span>
+              </button>
+
+              <button
+                type="button"
+                className="btn btn--ghost btn--xs"
+                onClick={() => onSelectDns?.(group.target, "system")}
+                disabled={disabled}
+                title="Сбросить DNS на системный по умолчанию"
+              >
+                <span>Сбросить DNS</span>
+              </button>
+            </div>
           </div>
         </div>
       )}

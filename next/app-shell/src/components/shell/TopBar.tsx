@@ -1,4 +1,5 @@
 import type { EngineSnapshot } from "../../hooks/useEngineStatus";
+import { IconSettings } from "../Icons";
 import { EngineIndicator } from "./EngineIndicator";
 import { NavTabs } from "./NavTabs";
 import { PageId } from "./pages";
@@ -9,9 +10,10 @@ interface TopBarProps {
   current: PageId;
   engine: EngineSnapshot;
   onNavigate: (page: PageId) => void;
+  onOpenSettings?: () => void;
 }
 
-export function TopBar({ current, engine, onNavigate }: TopBarProps) {
+export function TopBar({ current, engine, onNavigate, onOpenSettings }: TopBarProps) {
   return (
     <header className="topbar">
       <div className="brand">
@@ -23,6 +25,15 @@ export function TopBar({ current, engine, onNavigate }: TopBarProps) {
       <NavTabs current={current} onNavigate={onNavigate} />
       <div className="topbar__end">
         <EngineIndicator engine={engine} onOpen={() => onNavigate("bypass")} />
+        <button
+          type="button"
+          className="topbar__icon-btn"
+          title="Настройки"
+          aria-label="Настройки"
+          onClick={onOpenSettings}
+        >
+          <IconSettings size={16} />
+        </button>
         <WindowButtons />
       </div>
     </header>

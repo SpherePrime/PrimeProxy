@@ -2,7 +2,7 @@
   "name": "primebypass-shell",
   "private": true,
   "version": "0.1.0",
-  "description": "Оболочка Electron для ядра primecore: та же Vite-сборка идёт и в Android (Capacitor).",
+  "description": "Универсальный инструмент для обхода блокировок, безопасного DNS и туннелирования трафика.",
   "main": "electron/main.cjs",
   "scripts": {
     "dev": "vite",

@@ -248,6 +248,28 @@
   text-overflow: ellipsis;
 }
 
+.topbar__icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--r-pill);
+  background: rgba(10, 10, 10, 0.6);
+  color: var(--text-dim);
+  cursor: pointer;
+  transition: all var(--t-fast) var(--ease);
+  -webkit-app-region: no-drag;
+}
+
+.topbar__icon-btn:hover {
+  border-color: var(--line-strong);
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.08);
+}
+
 .window-buttons {
   display: flex;
   height: 100%;

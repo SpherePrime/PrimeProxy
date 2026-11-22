@@ -14,9 +14,20 @@ interface DropdownProps<T extends string> {
   label: string;
   disabled?: boolean;
   mono?: boolean;
+  size?: "md" | "sm";
+  className?: string;
 }
 
-export function Dropdown<T extends string>({ value, options, onChange, label, disabled = false, mono = false }: DropdownProps<T>) {
+export function Dropdown<T extends string>({
+  value,
+  options,
+  onChange,
+  label,
+  disabled = false,
+  mono = false,
+  size = "md",
+  className = "",
+}: DropdownProps<T>) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const listId = useId();
@@ -44,7 +55,10 @@ export function Dropdown<T extends string>({ value, options, onChange, label, di
   };
 
   return (
-    <div className={`dropdown ${open ? "is-open" : ""} ${mono ? "dropdown--mono" : ""}`} ref={rootRef}>
+    <div
+      className={`dropdown ${open ? "is-open" : ""} ${mono ? "dropdown--mono" : ""} ${size === "sm" ? "dropdown--sm" : ""} ${className}`}
+      ref={rootRef}
+    >
       <button
         type="button"
         className="dropdown__trigger"

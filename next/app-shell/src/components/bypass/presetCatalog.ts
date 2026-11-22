@@ -100,7 +100,7 @@ const TARGET_DESCRIPTIONS: Record<string, string> = {
 };
 
 const TARGET_PROBES: Record<string, string> = {
-  YouTube: "www.youtube.com",
+  YouTube: "googlevideo.com",
   Twitch: "www.twitch.tv",
   Instagram: "www.instagram.com",
   Facebook: "www.facebook.com",
@@ -135,6 +135,7 @@ const TARGET_PROBES: Record<string, string> = {
 };
 
 const EXTRA_DOMAIN_TARGETS: Record<string, string> = {
+  "googlevideo.com": "YouTube",
   "youtu.be": "YouTube",
   "instagram.com": "Instagram",
   "gateway.discord.gg": "Discord",
@@ -147,7 +148,7 @@ const EXTRA_DOMAIN_TARGETS: Record<string, string> = {
 
 const PROFILE_MODE_KEY = "pp.mode";
 
-export type ProfileMode = "all" | "profiles";
+export type ProfileMode = "auto" | "profiles";
 
 export interface PresetGroup {
   target: string;
@@ -258,9 +259,10 @@ export function loadDefaults(): Record<string, string> {
 
 export function readProfileMode(): ProfileMode {
   try {
-    return localStorage.getItem(PROFILE_MODE_KEY) === "profiles" ? "profiles" : "all";
+    const val = localStorage.getItem(PROFILE_MODE_KEY);
+    return val === "profiles" ? "profiles" : "auto";
   } catch {
-    return "all";
+    return "auto";
   }
 }
 

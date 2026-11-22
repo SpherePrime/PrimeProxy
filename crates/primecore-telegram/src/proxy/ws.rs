@@ -228,6 +228,8 @@ pub fn is_busy_retryable(status: i64, headers: &ResponseHead) -> bool {
 /// Кадр от сервера: сервер маску не ставит, поэтому payload уже готов.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServerFrame {
+    /// Признак завершения сообщения (FIN бит).
+    pub fin: bool,
     /// Код операции: `OP_BINARY`, `OP_PING`, `OP_CLOSE` и т. д.
     pub opcode: u8,
     /// Полезная нагрузка кадра.
@@ -248,6 +250,7 @@ pub fn decode_frame(buffer: &[u8]) -> Result<Option<ServerFrame>, WsProtocolErro
     if buffer.len() < 2 {
         return Ok(None);
     }
+    let fin = buffer[0] & 0x80 != 0;
     let opcode = buffer[0] & 0x0F;
     let masked = buffer[1] & 0x80 != 0;
     if masked {
@@ -285,6 +288,7 @@ pub fn decode_frame(buffer: &[u8]) -> Result<Option<ServerFrame>, WsProtocolErro
         return Ok(None);
     }
     Ok(Some(ServerFrame {
+        fin,
         opcode,
         payload: buffer[offset..offset + length].to_vec(),
         consumed: offset + length,

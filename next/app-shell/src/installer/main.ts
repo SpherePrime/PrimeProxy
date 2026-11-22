@@ -78,10 +78,6 @@ async function runInstall(): Promise<void> {
     return;
   }
   state.exe = result.exe ?? "";
-  if (state.launch && state.exe) {
-    installerApi.launch(state.exe);
-    return;
-  }
   state.screen = "done";
   render();
 }
@@ -144,9 +140,22 @@ root.addEventListener("click", async (event) => {
 
 installerApi.onProgress(updateProgress);
 
-installerApi.info().then((info) => {
-  state.info = info;
-  state.dir = info.defaultDir;
-  document.title = info.mode === "uninstall" ? "Удаление PrimeBypass" : "Установка PrimeBypass";
-  render();
-});
+installerApi
+  .info()
+  .then((info) => {
+    state.info = info;
+    state.dir = info.defaultDir;
+    document.title = info.mode === "uninstall" ? "Удаление PrimeBypass" : "Установка PrimeBypass";
+    render();
+  })
+  .catch((err) => {
+    state.info = {
+      mode: "install",
+      version: "0.1.0",
+      defaultDir: "C:\\Users\\user\\AppData\\Local\\Programs\\PrimeBypass",
+      installed: false,
+    };
+    state.error = (err as Error)?.message || "Ошибка инициализации установщика";
+    state.screen = "error";
+    render();
+  });

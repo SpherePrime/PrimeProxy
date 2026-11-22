@@ -38,19 +38,39 @@ function run(file, args, env = {}) {
 }
 
 async function createShortcut(linkPath, target, workingDir) {
+  const icoCandidate = path.join(workingDir, "resources", "resources", "system", "ico", "PrimeBypass.ico");
+  const iconFile = fs.existsSync(icoCandidate) ? icoCandidate : target;
+
+  if (fs.existsSync(linkPath)) {
+    try {
+      removePath(linkPath);
+    } catch (_) {}
+  }
+
   const script = [
     "$shell = New-Object -ComObject WScript.Shell",
     "$link = $shell.CreateShortcut($env:PB_LINK)",
     "$link.TargetPath = $env:PB_TARGET",
     "$link.WorkingDirectory = $env:PB_WORKDIR",
-    "$link.IconLocation = \"$env:PB_TARGET,0\"",
+    "$link.IconLocation = \"$env:PB_ICON,0\"",
     "$link.Description = 'PrimeBypass'",
     "$link.Save()",
+    "try {",
+    "  $bytes = [System.IO.File]::ReadAllBytes($env:PB_LINK)",
+    "  $bytes[0x15] = $bytes[0x15] -bor 0x20", // Флаг запуска от Администратора
+    "  [System.IO.File]::WriteAllBytes($env:PB_LINK, $bytes)",
+    "} catch {}",
+    "try {",
+    "  $sh = Add-Type -MemberDefinition '[DllImport(\"shell32.dll\")] public static extern void SHChangeNotify(int wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2);' -Name 'ShellIconCache' -Namespace 'Win32' -PassThru",
+    "  $sh::SHChangeNotify(0x08000000, 0, [IntPtr]::Zero, [IntPtr]::Zero)", // SHCNE_ASSOCCHANGED: сброс кэша иконок Windows
+    "} catch {}",
   ].join("; ");
+
   await run(POWERSHELL, ["-NoProfile", "-NonInteractive", "-Command", script], {
     PB_LINK: linkPath,
     PB_TARGET: target,
     PB_WORKDIR: workingDir,
+    PB_ICON: iconFile,
   });
 }
 
@@ -90,16 +110,64 @@ async function readInstallLocation() {
   }
 }
 
+async function isAppInstalled() {
+  const regLoc = await readInstallLocation();
+  if (regLoc && fs.existsSync(regLoc)) return regLoc;
+  const def = defaultInstallDir();
+  if (fs.existsSync(path.join(def, EXE_NAME))) return def;
+  return null;
+}
+
+async function closeRunningInstances(target) {
+  if (process.platform !== "win32") return;
+  const myPid = process.pid;
+  const source = sourceDir();
+  const script = [
+    "Stop-Service -Name 'WinDivert', 'WinDivert14' -Force -ErrorAction SilentlyContinue",
+    "Get-Process -Name 'primecore-server', 'winws2', 'killall' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue",
+    "$procs = Get-Process -Name 'PrimeBypass' -ErrorAction SilentlyContinue | Where-Object {",
+    `  if ($_.Id -eq ${myPid}) { return $false }`,
+    "  $path = ''",
+    "  try { $path = $_.Path } catch {}",
+    "  if ($path -and ($path -like '*PrimeBypassSetup*' -or ($env:PB_SOURCE -and $path.StartsWith($env:PB_SOURCE, [System.StringComparison]::OrdinalIgnoreCase)))) { return $false }",
+    "  return $true",
+    "}",
+    "if ($procs) {",
+    "  $procs | ForEach-Object {",
+    "    try { $_.CloseMainWindow() | Out-Null } catch {}",
+    "    try { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue } catch {}",
+    "    try { Start-Process 'taskkill.exe' -ArgumentList '/F', '/T', '/PID', $_.Id -NoNewWindow -Wait -ErrorAction SilentlyContinue } catch {}",
+    "  }",
+    "}",
+    "for ($i = 0; $i -lt 15; $i++) {",
+    `  $rem = Get-Process -Name 'PrimeBypass' -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne ${myPid} -and ($_.Path -notlike '*PrimeBypassSetup*') }`,
+    "  if (-not $rem) { break }",
+    "  Start-Sleep -Milliseconds 200",
+    "}",
+  ].join("\n");
+  try {
+    await run(POWERSHELL, ["-NoProfile", "-NonInteractive", "-Command", script], {
+      PB_SOURCE: source,
+      PB_TARGET: target || "",
+    }).catch(() => undefined);
+  } catch (_) {}
+
+  await new Promise((resolve) => setTimeout(resolve, 800));
+}
+
 async function install(window, options) {
   const send = (state) => window.webContents.send("installer:progress", state);
   const target = path.resolve(options.dir);
   const source = sourceDir();
   if (path.resolve(source).toLowerCase() === target.toLowerCase()) throw new Error("Приложение уже установлено в эту папку.");
 
-  send({ stage: "prepare", percent: 2, label: "Готовлю файлы…" });
+  send({ stage: "prepare", percent: 2, label: "Останавливаю запущенные процессы PrimeBypass…" });
+  await closeRunningInstances(target);
+
+  send({ stage: "copy", percent: 5, label: "Копирую файлы…" });
   await copyTree(source, target, (copied, total, relative) => {
     if (copied % 8 === 0 || copied === total) {
-      send({ stage: "copy", percent: 4 + Math.round((copied / total) * 84), label: relative });
+      send({ stage: "copy", percent: 5 + Math.round((copied / total) * 83), label: relative });
     }
   });
 
@@ -123,18 +191,35 @@ function launchInstalled(exe) {
   delete env.PORTABLE_EXECUTABLE_DIR;
   delete env.PORTABLE_EXECUTABLE_APP_FILENAME;
   delete env.PB_INSTALLER_SOURCE;
-  spawn(exe, [], { detached: true, stdio: "ignore", cwd: path.dirname(exe), env }).unref();
+  const targetDir = path.dirname(exe);
+  const script = [
+    "$ErrorActionPreference = 'Stop'",
+    `$start = @{ FilePath = '${exe.replace(/'/g, "''")}'; WorkingDirectory = '${targetDir.replace(/'/g, "''")}'; Verb = 'RunAs' }`,
+    "Start-Process @start",
+  ].join("; ");
+  try {
+    execFileSync(POWERSHELL, ["-NoProfile", "-NonInteractive", "-Command", script], {
+      stdio: "ignore",
+      windowsHide: true,
+    });
+  } catch (_) {
+    spawn(exe, [], { detached: true, stdio: "ignore", cwd: targetDir, env }).unref();
+  }
 }
 
 async function uninstall(window, options) {
   const send = (state) => window.webContents.send("installer:progress", state);
   const installDir = (await readInstallLocation()) || path.dirname(process.execPath);
+  send({ stage: "prepare", percent: 5, label: "Останавливаю запущенные процессы PrimeBypass…" });
+  await closeRunningInstances(installDir);
   send({ stage: "shortcuts", percent: 25, label: "Удаляю ярлыки…" });
   const links = shortcutPaths();
   for (const link of [links.desktop, links.startMenu]) removePath(link);
 
   send({ stage: "register", percent: 55, label: "Убираю запись из системы…" });
   await run(REG, ["delete", UNINSTALL_KEY, "/f"]).catch(() => undefined);
+  const schtasks = path.join(SYSTEM32, "schtasks.exe");
+  await run(schtasks, ["/delete", "/tn", APP_NAME, "/f"]).catch(() => undefined);
 
   if (options.removeData) {
     send({ stage: "data", percent: 75, label: "Удаляю настройки…" });
@@ -154,6 +239,7 @@ async function uninstall(window, options) {
 }
 
 function openInstallerWindow(mode) {
+  const appIconPath = path.join(__dirname, "..", "build", "icon.ico");
   const window = new BrowserWindow({
     width: 820,
     height: 520,
@@ -162,16 +248,20 @@ function openInstallerWindow(mode) {
     frame: false,
     show: false,
     title: mode === "install" ? "Установка PrimeBypass" : "Удаление PrimeBypass",
+    icon: fs.existsSync(appIconPath) ? appIconPath : undefined,
     backgroundColor: "#0c0c0c",
     webPreferences: { preload: path.join(__dirname, "installer-preload.cjs") },
   });
 
-  ipcMain.handle("installer:info", async () => ({
-    mode,
-    version: app.getVersion(),
-    defaultDir: (await readInstallLocation()) || defaultInstallDir(),
-    installed: Boolean(await readInstallLocation()),
-  }));
+  ipcMain.handle("installer:info", async () => {
+    const installedDir = await isAppInstalled();
+    return {
+      mode,
+      version: app.getVersion(),
+      defaultDir: installedDir || defaultInstallDir(),
+      installed: Boolean(installedDir),
+    };
+  });
   ipcMain.handle("installer:pick-dir", async (_event, current) => {
     const result = await dialog.showOpenDialog(window, {
       title: "Папка установки",
@@ -204,7 +294,20 @@ function openInstallerWindow(mode) {
   ipcMain.on("installer:minimize", () => window.minimize());
   ipcMain.on("installer:open-folder", (_event, dir) => shell.openPath(dir));
 
-  window.once("ready-to-show", () => window.show());
+  window.once("ready-to-show", () => {
+    if (!window.isDestroyed()) window.show();
+  });
+  setTimeout(() => {
+    if (!window.isDestroyed() && !window.isVisible()) window.show();
+  }, 1000);
+
+  window.webContents.on("did-fail-load", (_e, code, desc) => {
+    console.error("installer did-fail-load:", code, desc);
+  });
+  window.webContents.on("render-process-gone", (_e, details) => {
+    console.error("installer render-process-gone:", details);
+  });
+
   const devUrl = process.env.VITE_URL;
   if (devUrl) window.loadURL(`${devUrl.replace(/\/$/, "")}/installer.html`);
   else window.loadFile(path.join(__dirname, "..", "dist", "installer.html"));

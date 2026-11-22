@@ -15,9 +15,9 @@ export function EngineIndicator({ engine, onOpen }: EngineIndicatorProps) {
     : checking
       ? "Подключаюсь к ядру"
       : engineOn && engine.tgRunning
-        ? "Обход и Telegram включены"
+        ? "Обход и Telegram активны"
         : engineOn
-          ? "Обход включён"
+          ? "Обход активен"
           : engine.tgRunning
             ? "Telegram на связи"
             : "Всё выключено";

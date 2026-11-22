@@ -22,7 +22,6 @@ use ws_conn::{connect, TlsConfigs, WsReader, WsTarget, WsWriter};
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const DIRECT_TIMEOUT: Duration = Duration::from_secs(6);
 const CF_TIMEOUT: Duration = Duration::from_secs(8);
-const TCP_TIMEOUT: Duration = Duration::from_secs(8);
 const CF_ATTEMPTS: usize = 6;
 const DIRECT_BACKOFF: Duration = Duration::from_secs(60);
 const DOMAIN_REFRESH: Duration = Duration::from_secs(3600);
@@ -326,13 +325,14 @@ async fn open_upstream(shared: &Shared, dc: i32, is_media: bool, is_test: bool) 
     }
 
     if !is_test {
+        let norm_dc = routes::normalize_dc(dc);
         let candidates = shared
             .balancer
             .lock()
-            .map(|balancer| balancer.domains_for_dc(dc))
+            .map(|balancer| balancer.domains_for_dc(norm_dc))
             .unwrap_or_default();
         for base in candidates.into_iter().take(CF_ATTEMPTS) {
-            let host = format!("kws{dc}.{base}");
+            let host = format!("kws{norm_dc}.{base}");
             let target = WsTarget {
                 connect_host: &host,
                 host_header: &host,
@@ -343,7 +343,7 @@ async fn open_upstream(shared: &Shared, dc: i32, is_media: bool, is_test: bool) 
             match connect(&target, &shared.tls, CF_TIMEOUT).await {
                 Ok((reader, writer)) => {
                     if let Ok(mut balancer) = shared.balancer.lock() {
-                        balancer.remember(dc, &base);
+                        balancer.remember(norm_dc, &base);
                     }
                     return Ok(Upstream::Ws {
                         reader,
@@ -358,7 +358,7 @@ async fn open_upstream(shared: &Shared, dc: i32, is_media: bool, is_test: bool) 
     }
 
     if let Some(dst) = fallback_ip(dc, is_test) {
-        match tokio::time::timeout(TCP_TIMEOUT, TcpStream::connect((dst, 443))).await {
+        match tokio::time::timeout(Duration::from_secs(3), TcpStream::connect((dst, 443))).await {
             Ok(Ok(stream)) => {
                 let _ = stream.set_nodelay(true);
                 return Ok(Upstream::Tcp {

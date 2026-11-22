@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
-import { DnsCurrent, DnsSetError, fetchProviders, GROUP_ORDER, Providers, setDns } from "../../api";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { DnsCurrent, DnsSetError, fetchProviders, GROUP_ORDER, Providers, queryDns, setDns } from "../../api";
 import { elevationBridge } from "../../electronBridge";
-import { IconCheck, IconRefresh } from "../Icons";
+import { IconBolt, IconCheck, IconRefresh } from "../Icons";
 import { ServiceBadge } from "../ServiceBadge";
 import { EmptyState } from "../ui/EmptyState";
 import { Notice } from "../ui/Notice";
@@ -46,6 +46,8 @@ export function DnsChooser({ current, onApplied }: DnsChooserProps) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [latencies, setLatencies] = useState<Record<string, number | null>>({});
+  const [probing, setProbing] = useState(false);
 
   useEffect(() => {
     fetchProviders()
@@ -54,6 +56,36 @@ export function DnsChooser({ current, onApplied }: DnsChooserProps) {
   }, []);
 
   const options = useMemo(() => buildOptions(providers), [providers]);
+
+  const measureLatencies = useCallback(async (opts: DnsOption[]) => {
+    if (opts.length === 0) return;
+    setProbing(true);
+    const probeDomain = "cloudflare.com";
+    const batchSize = 4;
+    for (let i = 0; i < opts.length; i += batchSize) {
+      const batch = opts.slice(i, i + batchSize);
+      await Promise.all(
+        batch.map(async (opt) => {
+          const srv = opt.servers[0];
+          if (!srv) return;
+          try {
+            const res = await queryDns(probeDomain, srv);
+            setLatencies((prev) => ({ ...prev, [opt.id]: res.ok && typeof res.ms === "number" ? res.ms : null }));
+          } catch {
+            setLatencies((prev) => ({ ...prev, [opt.id]: null }));
+          }
+        })
+      );
+    }
+    setProbing(false);
+  }, []);
+
+  useEffect(() => {
+    if (options.length > 0 && Object.keys(latencies).length === 0 && !probing) {
+      void measureLatencies(options);
+    }
+  }, [options, measureLatencies, latencies, probing]);
+
   const systemServers = useMemo(() => new Set(current?.system.map((entry) => entry.server) ?? []), [current]);
   const activeId = useMemo(() => {
     const match = options.find((option) => option.servers.some((server) => systemServers.has(server)));
@@ -103,15 +135,48 @@ export function DnsChooser({ current, onApplied }: DnsChooserProps) {
           : "Выберите сервер и нажмите «Применить»."
       }
       meta={
-        <button
-          type="button"
-          className="btn btn--accent"
-          onClick={() => void apply()}
-          disabled={saving || !changed || !current}
-        >
-          {saving ? <span className="spinner" /> : <IconCheck size={16} />}
-          {saving ? "Применяю…" : "Применить"}
-        </button>
+        <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+          <button
+            type="button"
+            className="btn btn--outline btn--sm"
+            onClick={() => void measureLatencies(options)}
+            disabled={probing || options.length === 0}
+            title="Замерить задержку отклика до DNS серверов"
+          >
+            {probing ? <span className="spinner" /> : <IconBolt size={14} />}
+            {probing ? "Замеряю…" : "Замерить задержку"}
+          </button>
+          <button
+            type="button"
+            className="btn btn--ghost btn--sm"
+            onClick={async () => {
+              setSaving(true);
+              try {
+                await setDns([], current?.interface ?? "", true);
+                setNotice("DNS успешно сброшен на автоматический (DHCP от провайдера).");
+                setSelected(AUTO);
+                onApplied();
+              } catch (e) {
+                setError(String((e as Error).message));
+              } finally {
+                setSaving(false);
+              }
+            }}
+            disabled={saving || !current}
+            title="Сбросить все настройки DNS на системные (DHCP)"
+          >
+            Сбросить DNS
+          </button>
+          <button
+            type="button"
+            className="btn btn--accent"
+            onClick={() => void apply()}
+            disabled={saving || !changed || !current}
+          >
+            {saving ? <span className="spinner" /> : <IconCheck size={16} />}
+            {saving ? "Применяю…" : "Применить"}
+          </button>
+        </div>
       }
     >
       {error && <Notice tone="error">{error}</Notice>}
@@ -152,15 +217,33 @@ export function DnsChooser({ current, onApplied }: DnsChooserProps) {
                 <span className="dns-option__name">{option.name}</span>
                 <span className="dns-option__desc">{option.desc || option.servers[0]}</span>
               </span>
-              {activeId === option.id ? (
-                <span className="chip chip--accent">сейчас</span>
-              ) : option.status ? (
-                <span className={`chip ${STATUS_TONE[option.status] ?? ""}`}>
-                  {STATUS_LABEL[option.status] ?? option.status}
-                </span>
-              ) : option.doh ? (
-                <span className="chip chip--ok">DoH</span>
-              ) : null}
+              <span className="dns-option__chips">
+                {latencies[option.id] !== undefined && (
+                  <span
+                    className={`chip ${
+                      latencies[option.id] === null
+                        ? "chip--fail"
+                        : latencies[option.id]! < 40
+                        ? "chip--ok"
+                        : latencies[option.id]! < 90
+                        ? "chip--warn"
+                        : "chip--fail"
+                    }`}
+                    title="Задержка ответа"
+                  >
+                    {latencies[option.id] === null ? "—" : `${latencies[option.id]} мс`}
+                  </span>
+                )}
+                {activeId === option.id ? (
+                  <span className="chip chip--accent">сейчас</span>
+                ) : option.status ? (
+                  <span className={`chip ${STATUS_TONE[option.status] ?? ""}`}>
+                    {STATUS_LABEL[option.status] ?? option.status}
+                  </span>
+                ) : option.doh ? (
+                  <span className="chip chip--ok">DoH</span>
+                ) : null}
+              </span>
             </button>
           ))}
         </div>
