@@ -349,13 +349,15 @@ impl PrivilegedExecutor for WindowsExecutor {
     }
 
     fn run_daemon(&self, plan: &Nfqws2LaunchPlan) -> Result<DaemonProcess, String> {
-        let child = std::process::Command::new(&plan.exe)
-            .args(&plan.args)
+        let mut cmd = std::process::Command::new(&plan.exe);
+        cmd.args(&plan.args)
             .current_dir(&plan.cwd)
             .envs(&plan.env)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        configure_engine_command(&mut cmd, &plan.exe);
+        let child = cmd
             .spawn()
             .map_err(|error| {
                 elevation_hint(&plan.exe, &error).unwrap_or_else(|| {
@@ -476,6 +478,31 @@ fn error_text(reply: &Value, fallback: &str) -> String {
         .map_or_else(|| fallback.to_string(), str::to_string)
 }
 
+#[cfg(windows)]
+fn configure_engine_command(cmd: &mut std::process::Command, exe: &str) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    if let Some(dir) = Path::new(exe).parent().filter(|p| !p.as_os_str().is_empty()) {
+        let mut paths = vec![dir.to_path_buf()];
+        if let Some(existing) = std::env::var_os("PATH") {
+            paths.extend(std::env::split_paths(&existing));
+        }
+        if let Ok(joined) = std::env::join_paths(paths) {
+            cmd.env("PATH", joined);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn configure_engine_command(_cmd: &mut std::process::Command, _exe: &str) {}
+
+const STATUS_DLL_INIT_FAILED_CODE: i32 = -1073741502; // 0xC0000142
+
+fn is_dll_init_failure_code(code: Option<i32>) -> bool {
+    code == Some(STATUS_DLL_INIT_FAILED_CODE)
+}
+
 /// Проверка пресета `--dry-run`: прямой запуск движка (права не нужны)
 /// с аргументами плана, где `--pidfile…`/`--daemon` заменены на
 /// `--dry-run`. Успех — код возврата 0; иначе хвост stderr в ошибке.
@@ -494,68 +521,87 @@ fn dry_run_process(plan: &Nfqws2LaunchPlan) -> Result<(), DryRunFailure> {
             })
         }
     };
-    let mut child = match std::process::Command::new(exe)
-        .args(&run_args)
-        .current_dir(&plan.cwd)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-    {
-        Ok(child) => child,
-        Err(error) => {
-            let message = elevation_hint(exe, &error)
-                .unwrap_or_else(|| format!("не удалось запустить {exe}: {error}"));
-            return Err(DryRunFailure {
-                error: message,
-                tail: String::new(),
-            })
-        }
-    };
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    let stdout_reader = std::thread::spawn(move || read_all_to_string(stdout));
-    let stderr_reader = std::thread::spawn(move || read_all_to_string(stderr));
 
-    let deadline = Instant::now() + DRY_RUN_TIMEOUT;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Some(status),
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break None;
-                }
-                std::thread::sleep(Duration::from_millis(100));
-            }
+    const MAX_ATTEMPTS: usize = 3;
+    for attempt in 0..MAX_ATTEMPTS {
+        let mut cmd = std::process::Command::new(exe);
+        cmd.args(&run_args)
+            .current_dir(&plan.cwd)
+            .envs(&plan.env)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        configure_engine_command(&mut cmd, exe);
+
+        let mut child = match cmd.spawn() {
+            Ok(child) => child,
             Err(error) => {
+                let message = elevation_hint(exe, &error)
+                    .unwrap_or_else(|| format!("не удалось запустить {exe}: {error}"));
                 return Err(DryRunFailure {
-                    error: format!("не дождались проверки пресета: {error}"),
+                    error: message,
                     tail: String::new(),
-                })
+                });
+            }
+        };
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+        let stdout_reader = std::thread::spawn(move || read_all_to_string(stdout));
+        let stderr_reader = std::thread::spawn(move || read_all_to_string(stderr));
+
+        let deadline = Instant::now() + DRY_RUN_TIMEOUT;
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break Some(status),
+                Ok(None) => {
+                    if Instant::now() >= deadline {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        break None;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                Err(error) => {
+                    return Err(DryRunFailure {
+                        error: format!("не дождались проверки пресета: {error}"),
+                        tail: String::new(),
+                    });
+                }
+            }
+        };
+        let output = format!(
+            "{}{}",
+            stdout_reader.join().unwrap_or_default(),
+            stderr_reader.join().unwrap_or_default()
+        );
+        match status {
+            None => {
+                return Err(DryRunFailure {
+                    error: format!(
+                        "проверка пресета (--dry-run) не завершилась за {} с",
+                        DRY_RUN_TIMEOUT.as_secs()
+                    ),
+                    tail: dry_run_tail(&output, DRY_RUN_TAIL_LINES),
+                });
+            }
+            Some(status) if status.success() => return Ok(()),
+            Some(status) => {
+                if is_dll_init_failure_code(status.code()) && attempt + 1 < MAX_ATTEMPTS {
+                    std::thread::sleep(Duration::from_millis(350));
+                    continue;
+                }
+                return Err(DryRunFailure {
+                    error: format!("проверка пресета (--dry-run) не прошла: код {status}"),
+                    tail: dry_run_tail(&output, DRY_RUN_TAIL_LINES),
+                });
             }
         }
-    };
-    let output = format!(
-        "{}{}",
-        stdout_reader.join().unwrap_or_default(),
-        stderr_reader.join().unwrap_or_default()
-    );
-    match status {
-        None => Err(DryRunFailure {
-            error: format!(
-                "проверка пресета (--dry-run) не завершилась за {} с",
-                DRY_RUN_TIMEOUT.as_secs()
-            ),
-            tail: dry_run_tail(&output, DRY_RUN_TAIL_LINES),
-        }),
-        Some(status) if status.success() => Ok(()),
-        Some(status) => Err(DryRunFailure {
-            error: format!("проверка пресета (--dry-run) не прошла: код {status}"),
-            tail: dry_run_tail(&output, DRY_RUN_TAIL_LINES),
-        }),
     }
+
+    Err(DryRunFailure {
+        error: "проверка пресета (--dry-run) не прошла после повторов".to_string(),
+        tail: String::new(),
+    })
 }
 
 /// Аргументы проверки `--dry-run`: из аргументов плана убираются
@@ -705,6 +751,7 @@ impl WsState {
     }
 
     /// Сокет демона `privd` (для прямых операций смежных модулей).
+    #[cfg_attr(windows, allow(dead_code))]
     #[must_use]
     pub fn sock_path(&self) -> &str {
         &self.inner.sock_path
@@ -921,29 +968,209 @@ pub fn merge_preset_texts(texts: &[String]) -> String {
     texts.join("\n--new\n")
 }
 
-/// Убирает точные дубли стандартных аргументов, которые при объединении
-/// пресетов повторяются (`--lua-init=@…`, `--blob=…`, `--wf-…`): первый
-/// экземпляр остаётся, повторные выбрасываются.
-///
-/// `--wf-*` — слой перехвата WinDivert, и каждый пресет объявляет его заново.
-/// Повторённый фильтр движок отвергает с «windivert: error opening filter:
-/// The parameter is incorrect», поэтому набор из нескольких профилей без
-/// этой чистки не запускается.
-fn dedupe_repeated_args(args: &[String]) -> Vec<String> {
-    let mut seen: Vec<&str> = Vec::new();
-    let mut result = Vec::with_capacity(args.len());
-    for arg in args {
-        let repeatable = arg.starts_with("--lua-init=@")
-            || arg.starts_with("--blob=")
-            || arg.starts_with("--wf-");
-        if repeatable {
-            if seen.contains(&arg.as_str()) {
+/// Разбирает токен порта/диапазона (`"80"` -> `(80, 80)`, `"443-65535"` -> `(443, 65535)`).
+fn parse_port_range(token: &str) -> Option<(u16, u16)> {
+    let trimmed = token.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some((a, b)) = trimmed.split_once('-') {
+        let start = a.trim().parse::<u16>().ok()?;
+        let end = b.trim().parse::<u16>().ok()?;
+        Some((start.min(end), start.max(end)))
+    } else {
+        let port = trimmed.parse::<u16>().ok()?;
+        Some((port, port))
+    }
+}
+
+/// Нормализует и сливает список портов/диапазонов: перекрывающиеся,
+/// вложенные и смежные диапазоны объединяются в минимальный отсортированный
+/// набор (`80,443,1080,443-65535` -> `80,443-65535`); нечисловые токены
+/// сохраняются в конце с дедупликацией.
+fn merge_port_tokens(tokens: &[String]) -> String {
+    let mut ranges: Vec<(u16, u16)> = Vec::new();
+    let mut non_numeric: Vec<String> = Vec::new();
+
+    for token in tokens {
+        let trimmed = token.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(range) = parse_port_range(trimmed) {
+            ranges.push(range);
+        } else if !non_numeric.iter().any(|existing| existing == trimmed) {
+            non_numeric.push(trimmed.to_string());
+        }
+    }
+
+    ranges.sort_unstable();
+    let mut merged: Vec<(u16, u16)> = Vec::with_capacity(ranges.len());
+    for (start, end) in ranges {
+        if let Some(last) = merged.last_mut() {
+            if u32::from(start) <= u32::from(last.1) + 1 {
+                last.1 = last.1.max(end);
                 continue;
             }
-            seen.push(arg);
         }
-        result.push(arg.clone());
+        merged.push((start, end));
     }
+
+    let mut parts: Vec<String> = Vec::with_capacity(merged.len() + non_numeric.len());
+    for (start, end) in merged {
+        if start == end {
+            parts.push(start.to_string());
+        } else {
+            parts.push(format!("{start}-{end}"));
+        }
+    }
+    parts.extend(non_numeric);
+    parts.join(",")
+}
+
+/// Очистка и объединение аргументов при склейке нескольких пресетов:
+/// 1. Все глобальные флаги преамбулы (`--lua-init=`, `--ctrack-disable=`,
+///    `--ipcache-lifetime=`, `--ipcache-hostname=`, `--qnum=`, `--fwmark=`,
+///    `--wf-tcp-out=`, `--wf-udp-out=`, `--wf-tcp-in=`, `--wf-udp-in=`,
+///    `--wf-tcp-empty=`, `--wf-raw-part=`, `--blob=`, прочие `--wf-*`)
+///    поднимаются наверх до первого профиля/маркера `--new`.
+/// 2. `--wf-tcp-out=`, `--wf-udp-out=`, `--wf-tcp-in=`, `--wf-udp-in=`
+///    объединяются по ключу со слиянием и нормализацией диапазонов портов.
+/// 3. `--blob=<имя>:…` дедуплицируется по `<имя>`, одиночные флаги — по
+///    префиксу, `--lua-init=` и `--wf-raw-part=` — по точному совпадению.
+/// 4. Блоки между `--new` дедуплицируются по `--name=<имя>` (без учёта
+///    регистра), пустые блоки и лишние `--new` отбрасываются.
+fn dedupe_repeated_args(args: &[String]) -> Vec<String> {
+    const WF_PORT_KEYS: [&str; 4] = [
+        "--wf-tcp-out=",
+        "--wf-udp-out=",
+        "--wf-tcp-in=",
+        "--wf-udp-in=",
+    ];
+    const SINGLETON_PREFIXES: [&str; 6] = [
+        "--wf-tcp-empty=",
+        "--ctrack-disable=",
+        "--ipcache-lifetime=",
+        "--ipcache-hostname=",
+        "--qnum=",
+        "--fwmark=",
+    ];
+
+    let mut wf_merged: [Option<(usize, Vec<String>)>; 4] = [None, None, None, None];
+    let mut seen_blobs: Vec<&str> = Vec::new();
+    let mut seen_singletons: Vec<&str> = Vec::new();
+    let mut seen_exact: Vec<&str> = Vec::new();
+    let mut globals: Vec<String> = Vec::new();
+    let mut blocks: Vec<Vec<String>> = vec![Vec::new()];
+
+    for arg in args {
+        if arg == "--new" {
+            blocks.push(Vec::new());
+            continue;
+        }
+
+        if let Some((key_idx, prefix)) = WF_PORT_KEYS
+            .iter()
+            .enumerate()
+            .find(|(_, prefix)| arg.starts_with(**prefix))
+        {
+            let raw_ports = &arg[prefix.len()..];
+            match &mut wf_merged[key_idx] {
+                Some((_, tokens)) => {
+                    for token in raw_ports
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|token| !token.is_empty())
+                    {
+                        tokens.push(token.to_string());
+                    }
+                }
+                slot @ None => {
+                    let tokens: Vec<String> = raw_ports
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|token| !token.is_empty())
+                        .map(str::to_string)
+                        .collect();
+                    let first_pos = globals.len();
+                    globals.push(String::new());
+                    *slot = Some((first_pos, tokens));
+                }
+            }
+            continue;
+        }
+
+        if let Some(rest) = arg.strip_prefix("--blob=") {
+            let name = rest.split(':').next().unwrap_or(rest);
+            if !seen_blobs.contains(&name) {
+                seen_blobs.push(name);
+                globals.push(arg.clone());
+            }
+            continue;
+        }
+
+        if let Some(prefix) = SINGLETON_PREFIXES
+            .iter()
+            .copied()
+            .find(|prefix| arg.starts_with(prefix))
+        {
+            if !seen_singletons.contains(&prefix) {
+                seen_singletons.push(prefix);
+                globals.push(arg.clone());
+            }
+            continue;
+        }
+
+        if arg.starts_with("--lua-init=")
+            || arg.starts_with("--wf-raw-part=")
+            || arg.starts_with("--wf-")
+        {
+            if !seen_exact.contains(&arg.as_str()) {
+                seen_exact.push(arg.as_str());
+                globals.push(arg.clone());
+            }
+            continue;
+        }
+
+        if let Some(current_block) = blocks.last_mut() {
+            current_block.push(arg.clone());
+        }
+    }
+
+    for (key_idx, slot) in wf_merged.into_iter().enumerate() {
+        if let Some((pos, tokens)) = slot {
+            globals[pos] = format!("{}{}", WF_PORT_KEYS[key_idx], merge_port_tokens(&tokens));
+        }
+    }
+
+    let mut seen_names: Vec<String> = Vec::new();
+    let mut kept_blocks: Vec<Vec<String>> = Vec::new();
+    for block in blocks {
+        if block.is_empty() {
+            continue;
+        }
+        let block_name = block
+            .iter()
+            .find_map(|item| item.strip_prefix("--name="))
+            .map(|val| val.trim().to_lowercase())
+            .filter(|val| !val.is_empty());
+        if let Some(name_key) = block_name {
+            if seen_names.contains(&name_key) {
+                continue;
+            }
+            seen_names.push(name_key);
+        }
+        kept_blocks.push(block);
+    }
+
+    let mut result = globals;
+    for (idx, block) in kept_blocks.into_iter().enumerate() {
+        if idx > 0 {
+            result.push("--new".to_string());
+        }
+        result.extend(block);
+    }
+
     result
 }
 
@@ -1490,9 +1717,10 @@ pub fn preset_description(preset_text: &str) -> String {
     String::new()
 }
 
-/// Цели пресета по ссылкам на списки: `--hostlist=lists/<имя>.txt`
-/// (только hostlist-ссылки; `--ipset` не рассматривается). Порядок — по
-/// каталогу целей `TARGET_CATALOG_LABELS`; без совпадений — `["Общий"]`.
+/// Цели пресета по ссылкам на списки: `--hostlist=lists/<имя>.txt` и
+/// `--ipset=lists/<имя>.txt` (`--ipset-exclude` и общие `ipset-all`/`ipset-ru`/
+/// `ipset-dns` игнорируются). Порядок — по каталогу целей `TARGET_CATALOG_LABELS`;
+/// без совпадений — `["Общий"]`.
 ///
 /// Порядок берётся из каталога, а не из текста пресета, потому что UI
 /// группирует пресеты по профилям сервисов: у одного профиля должен быть
@@ -1507,16 +1735,23 @@ pub fn preset_targets(preset_text: &str) -> Vec<String> {
             continue;
         }
         for token in line.split_whitespace() {
-            let Some(value) = token.strip_prefix("--hostlist=") else {
-                continue;
-            };
-            let Some(name) = value.strip_prefix("lists/") else {
-                continue;
-            };
-            let name = name.strip_suffix(".txt").unwrap_or(name);
-            for target in list_targets(name) {
-                if !matched.contains(&target) {
-                    matched.push(target);
+            if let Some(value) = token.strip_prefix("--hostlist=") {
+                if let Some(name) = value.strip_prefix("lists/") {
+                    let name = name.strip_suffix(".txt").unwrap_or(name);
+                    for target in list_targets(name) {
+                        if !matched.contains(&target) {
+                            matched.push(target);
+                        }
+                    }
+                }
+            } else if let Some(value) = token.strip_prefix("--ipset=") {
+                if let Some(name) = value.strip_prefix("lists/") {
+                    let name = name.strip_suffix(".txt").unwrap_or(name);
+                    for target in ipset_targets(name) {
+                        if !matched.contains(&target) {
+                            matched.push(target);
+                        }
+                    }
                 }
             }
         }
@@ -1703,6 +1938,28 @@ fn list_targets(list_name: &str) -> Vec<&'static str> {
         || name.contains("allzone")
     {
         targets.push("Все сайты");
+    }
+    targets
+}
+
+/// Цели одного ipset-файла (`--ipset=lists/<имя>.txt`).
+/// Общие списки (`ipset-all`, `ipset-ru`, `ipset-dns`, `ipset-exclude*`)
+/// игнорируются, чтобы не вешать ложные теги на универсальные пресеты.
+fn ipset_targets(list_name: &str) -> Vec<&'static str> {
+    let name = list_name.to_lowercase();
+    if matches!(
+        name.as_str(),
+        "ipset-all" | "ipset-ru" | "ipset-dns" | "ipset-exclude"
+    ) || name.starts_with("ipset-exclude")
+    {
+        return Vec::new();
+    }
+    let mut targets = list_targets(&name);
+    if (name == "ipset-lol-ru" || name == "ipset-lol-euw") && !targets.contains(&"Riot/Valorant") {
+        targets.push("Riot/Valorant");
+    }
+    if name == "ipset-tankix" && !targets.contains(&"Мои сайты") {
+        targets.push("Мои сайты");
     }
     targets
 }
@@ -2702,9 +2959,9 @@ mod tests {
             vec![
                 "--qnum=300".to_string(),
                 "--lua-init=@lua/zapret-lib.lua".to_string(),
-                "--filter-tcp=443".to_string(),
                 "--blob=tls_google:@bin/x.bin".to_string(),
                 "--lua-init=@lua/другой.lua".to_string(),
+                "--filter-tcp=443".to_string(),
             ]
         );
         // Не повторяемые аргументы не трогаются.
@@ -2715,9 +2972,9 @@ mod tests {
         assert_eq!(dedupe_repeated_args(&args), args);
     }
 
-    /// Слой WinDivert объявляет каждый пресет, поэтому одинаковые `--wf-*`
-    /// схлопываются — иначе движок падает с «windivert: error opening
-    /// filter». Разные значения фильтра сохраняются.
+    /// Слой WinDivert объявляет каждый пресет, поэтому `--wf-*-out`/`--wf-*-in`
+    /// объединяются в одну директиву со слиянием/нормализацией диапазонов
+    /// портов, а одинаковые `--wf-raw-part` схлопываются.
     #[test]
     fn dedupe_repeated_args_collapses_windivert_filters() {
         let args = vec![
@@ -2732,9 +2989,104 @@ mod tests {
             dedupe_repeated_args(&args),
             vec![
                 "--wf-tcp-out=80,443-65535".to_string(),
-                "--wf-udp-out=443-65535".to_string(),
-                "--wf-udp-out=80,443".to_string(),
+                "--wf-udp-out=80,443-65535".to_string(),
                 "--wf-raw-part=@windivert.filter/windivert_part.stun.txt".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn dedupe_repeated_args_merges_wf_ports_and_dedupes_blobs_and_singletons() {
+        let args = vec![
+            "--wf-tcp-out=80,443".to_string(),
+            "--wf-udp-out=80,443".to_string(),
+            "--wf-tcp-in=80".to_string(),
+            "--wf-udp-in=443".to_string(),
+            "--blob=tls_google:@bin/a.bin".to_string(),
+            "--wf-tcp-empty=1".to_string(),
+            "--ctrack-disable=1".to_string(),
+            "--ipcache-lifetime=600".to_string(),
+            "--ipcache-hostname=1".to_string(),
+            "--qnum=300".to_string(),
+            "--fwmark=0x40000000".to_string(),
+            "--new".to_string(),
+            "--wf-tcp-out=443,8443".to_string(),
+            "--wf-udp-out=443,19294-19344".to_string(),
+            "--wf-tcp-in=443,80".to_string(),
+            "--wf-udp-in=50000-50099,443".to_string(),
+            "--blob=tls_google:@bin/b.bin".to_string(),
+            "--blob=quic_vk:@bin/q.bin".to_string(),
+            "--wf-tcp-empty=0".to_string(),
+            "--ctrack-disable=0".to_string(),
+            "--ipcache-lifetime=1200".to_string(),
+            "--ipcache-hostname=0".to_string(),
+            "--qnum=400".to_string(),
+            "--fwmark=0x10000000".to_string(),
+            "--filter-tcp=443".to_string(),
+        ];
+        assert_eq!(
+            dedupe_repeated_args(&args),
+            vec![
+                "--wf-tcp-out=80,443,8443".to_string(),
+                "--wf-udp-out=80,443,19294-19344".to_string(),
+                "--wf-tcp-in=80,443".to_string(),
+                "--wf-udp-in=443,50000-50099".to_string(),
+                "--blob=tls_google:@bin/a.bin".to_string(),
+                "--wf-tcp-empty=1".to_string(),
+                "--ctrack-disable=1".to_string(),
+                "--ipcache-lifetime=600".to_string(),
+                "--ipcache-hostname=1".to_string(),
+                "--qnum=300".to_string(),
+                "--fwmark=0x40000000".to_string(),
+                "--blob=quic_vk:@bin/q.bin".to_string(),
+                "--filter-tcp=443".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn dedupe_repeated_args_hoists_globals_merges_ranges_and_dedupes_name_blocks() {
+        let args = vec![
+            "--wf-tcp-out=80,443,1080".to_string(),
+            "--lua-init=@lua/zapret-lib.lua".to_string(),
+            "--name=YouTube · сайт и приложение".to_string(),
+            "--filter-tcp=443".to_string(),
+            "--lua-desync=multisplit".to_string(),
+            "--new".to_string(),
+            // Пресет 2: глобальные флаги после --new + дубликат блока YouTube
+            "--wf-tcp-out=443-65535".to_string(),
+            "--lua-init=@lua/zapret-lib.lua".to_string(),
+            "--blob=fake_tls:@bin/tls.bin".to_string(),
+            "--ctrack-disable=1".to_string(),
+            "--ipcache-lifetime=86400".to_string(),
+            "--name=youtube · сайт и приложение".to_string(),
+            "--filter-tcp=443".to_string(),
+            "--lua-desync=fake".to_string(),
+            "--new".to_string(),
+            // Пресет 3: только глобальный флаг -> пустой блок, не должен оставлять --new
+            "--ipcache-hostname=1".to_string(),
+            "--new".to_string(),
+            // Пресет 4: уникальный блок Discord
+            "--name=Discord".to_string(),
+            "--filter-udp=50000-50099".to_string(),
+            "--lua-desync=fake".to_string(),
+        ];
+        assert_eq!(
+            dedupe_repeated_args(&args),
+            vec![
+                "--wf-tcp-out=80,443-65535".to_string(),
+                "--lua-init=@lua/zapret-lib.lua".to_string(),
+                "--blob=fake_tls:@bin/tls.bin".to_string(),
+                "--ctrack-disable=1".to_string(),
+                "--ipcache-lifetime=86400".to_string(),
+                "--ipcache-hostname=1".to_string(),
+                "--name=YouTube · сайт и приложение".to_string(),
+                "--filter-tcp=443".to_string(),
+                "--lua-desync=multisplit".to_string(),
+                "--new".to_string(),
+                "--name=Discord".to_string(),
+                "--filter-udp=50000-50099".to_string(),
+                "--lua-desync=fake".to_string(),
             ]
         );
     }
@@ -2901,6 +3253,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn dll_init_failure_detects_status_c0000142() {
+        assert!(is_dll_init_failure_code(Some(0xC000_0142_u32 as i32)));
+        assert!(!is_dll_init_failure_code(Some(1)));
+        assert!(!is_dll_init_failure_code(Some(0)));
+        assert!(!is_dll_init_failure_code(None));
+    }
+
     /// Windows-план несёт единственный `@config`, а сам конфиг содержит
     /// аргументы пресета и экранирован как в шелле.
     #[cfg(windows)]
@@ -2940,10 +3300,10 @@ mod tests {
             preset_targets("--hostlist=lists/tankix.txt\n"),
             vec!["Общий"]
         );
-        // Только hostlist-ссылки: ipset не рассматривается.
+        // ipset-ссылки распознаются для профильных списков.
         assert_eq!(
             preset_targets("--ipset=lists/ipset-discord.txt\n"),
-            vec!["Общий"]
+            vec!["Discord"]
         );
         // Игры: у каждой площадки свой профиль.
         assert_eq!(
@@ -3097,6 +3457,53 @@ mod tests {
         assert_eq!(
             preset_targets("--hostlist=lists/other.txt --hostlist=lists/myhostlist.txt"),
             vec!["Мои сайты"]
+        );
+    }
+
+    #[test]
+    fn preset_targets_maps_ipset_and_ignores_excludes_and_generics() {
+        assert_eq!(
+            preset_targets("--ipset=lists/ipset-cloudflare.txt"),
+            vec!["Cloudflare"]
+        );
+        assert_eq!(
+            preset_targets("--ipset=lists/cloudflare-ipset.txt"),
+            vec!["Cloudflare"]
+        );
+        assert_eq!(
+            preset_targets("--ipset=lists/ipset-russia-youtube-rtmps.txt"),
+            vec!["YouTube"]
+        );
+        assert_eq!(
+            preset_targets("--ipset=lists/ipset-youtube.txt"),
+            vec!["YouTube"]
+        );
+        assert_eq!(
+            preset_targets("--ipset=lists/ipset-telegram.txt"),
+            vec!["Telegram"]
+        );
+        assert_eq!(
+            preset_targets("--ipset=lists/ipset-roblox.txt"),
+            vec!["Roblox"]
+        );
+        assert_eq!(
+            preset_targets("--ipset=lists/ipset-lol-ru.txt --ipset=lists/ipset-lol-euw.txt"),
+            vec!["Riot/Valorant"]
+        );
+        assert_eq!(
+            preset_targets("--ipset=lists/ipset-tankix.txt"),
+            vec!["Мои сайты"]
+        );
+        // --ipset-exclude и общие ipset-all/ipset-ru/ipset-dns игнорируются.
+        assert_eq!(
+            preset_targets(
+                "--ipset-exclude=lists/ipset-discord.txt \
+                 --ipset=lists/ipset-all.txt \
+                 --ipset=lists/ipset-ru.txt \
+                 --ipset=lists/ipset-dns.txt \
+                 --ipset=lists/ipset-exclude.txt"
+            ),
+            vec!["Общий"]
         );
     }
 

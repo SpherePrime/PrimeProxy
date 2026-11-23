@@ -52,7 +52,9 @@ export function App() {
       />
       <div className="app__body">
         <main className="content" id="main" tabIndex={-1}>
-          {(page === "bypass" || page === "hosts") && <BypassPage />}
+          <div style={{ display: page === "bypass" || page === "hosts" ? "contents" : "none" }}>
+            <BypassPage />
+          </div>
           {page === "cloudflare" && <CloudflarePage />}
           {page === "check" && <CheckPage onNavigate={setPage} />}
           {page === "logs" && <LogsPage />}

@@ -1,7 +1,12 @@
 const { app, BrowserWindow, dialog, ipcMain, shell } = require("electron");
-const { execFile, spawn } = require("child_process");
+const { execFile, execFileSync, spawn } = require("child_process");
 const path = require("path");
-const fs = require("original-fs");
+let fs;
+try {
+  fs = require("original-fs");
+} catch (_) {
+  fs = require("fs");
+}
 const { copyTree, folderSizeKb, removePath } = require("./installer-files.cjs");
 
 const APP_NAME = "PrimeBypass";
@@ -118,18 +123,37 @@ async function isAppInstalled() {
   return null;
 }
 
-async function closeRunningInstances(target) {
-  if (process.platform !== "win32") return;
-  const myPid = process.pid;
-  const source = sourceDir();
-  const script = [
+function psQuote(value) {
+  return `'${String(value || "").replace(/'/g, "''")}'`;
+}
+
+function getOwnProcessIds() {
+  const pids = new Set([process.pid]);
+  try {
+    if (typeof app.getAppMetrics === "function") {
+      for (const metric of app.getAppMetrics()) {
+        if (metric && Number.isInteger(metric.pid) && metric.pid > 0) {
+          pids.add(metric.pid);
+        }
+      }
+    }
+  } catch (_) {}
+  return Array.from(pids);
+}
+
+function buildStopScript({ ownPids, source, waitForExit = true }) {
+  const ownList = ownPids.length > 0 ? ownPids.join(", ") : String(process.pid);
+  const srcLiteral = psQuote(source);
+  const lines = [
+    `$own = @(${ownList})`,
+    `$source = ${srcLiteral}`,
     "Stop-Service -Name 'WinDivert', 'WinDivert14' -Force -ErrorAction SilentlyContinue",
     "Get-Process -Name 'primecore-server', 'winws2', 'killall' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue",
     "$procs = Get-Process -Name 'PrimeBypass' -ErrorAction SilentlyContinue | Where-Object {",
-    `  if ($_.Id -eq ${myPid}) { return $false }`,
-    "  $path = ''",
-    "  try { $path = $_.Path } catch {}",
-    "  if ($path -and ($path -like '*PrimeBypassSetup*' -or ($env:PB_SOURCE -and $path.StartsWith($env:PB_SOURCE, [System.StringComparison]::OrdinalIgnoreCase)))) { return $false }",
+    "  if ($own -contains $_.Id) { return $false }",
+    "  $p = ''",
+    "  try { $p = $_.Path } catch {}",
+    "  if ($p -and ($p -like '*PrimeBypassSetup*' -or ($source -and $p.StartsWith($source, [System.StringComparison]::OrdinalIgnoreCase)))) { return $false }",
     "  return $true",
     "}",
     "if ($procs) {",
@@ -139,20 +163,107 @@ async function closeRunningInstances(target) {
     "    try { Start-Process 'taskkill.exe' -ArgumentList '/F', '/T', '/PID', $_.Id -NoNewWindow -Wait -ErrorAction SilentlyContinue } catch {}",
     "  }",
     "}",
-    "for ($i = 0; $i -lt 15; $i++) {",
-    `  $rem = Get-Process -Name 'PrimeBypass' -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne ${myPid} -and ($_.Path -notlike '*PrimeBypassSetup*') }`,
-    "  if (-not $rem) { break }",
-    "  Start-Sleep -Milliseconds 200",
+  ];
+  if (waitForExit) {
+    lines.push(
+      "for ($i = 0; $i -lt 15; $i++) {",
+      "  $rem = Get-Process -Name 'PrimeBypass', 'primecore-server', 'winws2' -ErrorAction SilentlyContinue | Where-Object {",
+      "    if ($own -contains $_.Id) { return $false }",
+      "    $p = ''",
+      "    try { $p = $_.Path } catch {}",
+      "    if ($_.ProcessName -eq 'PrimeBypass' -and $p -and ($p -like '*PrimeBypassSetup*' -or ($source -and $p.StartsWith($source, [System.StringComparison]::OrdinalIgnoreCase)))) { return $false }",
+      "    return $true",
+      "  }",
+      "  if (-not $rem) { break }",
+      "  Start-Sleep -Milliseconds 200",
+      "}",
+    );
+  }
+  return lines.join("\n");
+}
+
+async function hasRemainingExternalProcesses({ ownPids, source }) {
+  const ownList = ownPids.length > 0 ? ownPids.join(", ") : String(process.pid);
+  const srcLiteral = psQuote(source);
+  const checkScript = [
+    `$own = @(${ownList})`,
+    `$source = ${srcLiteral}`,
+    "$rem = Get-Process -Name 'PrimeBypass', 'primecore-server', 'winws2' -ErrorAction SilentlyContinue | Where-Object {",
+    "  if ($own -contains $_.Id) { return $false }",
+    "  $p = ''",
+    "  try { $p = $_.Path } catch {}",
+    "  if ($_.ProcessName -eq 'PrimeBypass' -and $p -and ($p -like '*PrimeBypassSetup*' -or ($source -and $p.StartsWith($source, [System.StringComparison]::OrdinalIgnoreCase)))) { return $false }",
+    "  return $true",
     "}",
+    "if ($rem) { Write-Output (($rem | Select-Object -ExpandProperty Id) -join ',') }",
   ].join("\n");
+  const encoded = Buffer.from(checkScript, "utf16le").toString("base64");
   try {
-    await run(POWERSHELL, ["-NoProfile", "-NonInteractive", "-Command", script], {
+    const out = await run(POWERSHELL, ["-NoProfile", "-NonInteractive", "-EncodedCommand", encoded]);
+    return out.trim().length > 0;
+  } catch (_) {
+    return false;
+  }
+}
+
+async function stopExternalProcessesElevated({ ownPids, source }) {
+  const stopScript = buildStopScript({ ownPids, source, waitForExit: true });
+  const encoded = Buffer.from(stopScript, "utf16le").toString("base64");
+  const launcherScript = [
+    "$ErrorActionPreference = 'Stop'",
+    `$argList = @('-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-EncodedCommand', ${psQuote(encoded)})`,
+    `Start-Process -FilePath ${psQuote(POWERSHELL)} -ArgumentList $argList -Verb RunAs -WindowStyle Hidden -Wait`,
+  ].join("; ");
+  const launcherEncoded = Buffer.from(launcherScript, "utf16le").toString("base64");
+  await run(POWERSHELL, ["-NoProfile", "-NonInteractive", "-EncodedCommand", launcherEncoded]);
+}
+
+async function stopCoreViaHttp() {
+  const port = Number(process.env.PRIMECORE_PORT || 7290);
+  try {
+    await fetch(`http://127.0.0.1:${port}/api/ws/stop`, {
+      method: "POST",
+      signal: AbortSignal.timeout(1500),
+    });
+  } catch (_) {
+    // Ядро может быть не запущено — игнорируем.
+  }
+}
+
+async function closeRunningInstances(target, options = {}) {
+  if (process.platform !== "win32") return { elevated: false, remaining: false };
+  const allowElevate = options.allowElevate !== false;
+  const ownPids = getOwnProcessIds();
+  const source = sourceDir();
+
+  await stopCoreViaHttp();
+
+  const nonElevatedEncoded = Buffer.from(
+    buildStopScript({ ownPids, source, waitForExit: true }),
+    "utf16le",
+  ).toString("base64");
+  try {
+    await run(POWERSHELL, ["-NoProfile", "-NonInteractive", "-EncodedCommand", nonElevatedEncoded], {
       PB_SOURCE: source,
       PB_TARGET: target || "",
-    }).catch(() => undefined);
+    });
   } catch (_) {}
 
-  await new Promise((resolve) => setTimeout(resolve, 800));
+  let remaining = await hasRemainingExternalProcesses({ ownPids, source });
+  let elevated = false;
+  if (remaining && allowElevate) {
+    try {
+      await stopExternalProcessesElevated({ ownPids, source });
+      elevated = true;
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      remaining = await hasRemainingExternalProcesses({ ownPids, source });
+    } catch (_) {
+      // Пользователь отклонил UAC или повышение прав недоступно.
+    }
+  }
+
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  return { elevated, remaining };
 }
 
 async function install(window, options) {
@@ -162,14 +273,24 @@ async function install(window, options) {
   if (path.resolve(source).toLowerCase() === target.toLowerCase()) throw new Error("Приложение уже установлено в эту папку.");
 
   send({ stage: "prepare", percent: 2, label: "Останавливаю запущенные процессы PrimeBypass…" });
-  await closeRunningInstances(target);
+  const closeResult = await closeRunningInstances(target, { allowElevate: true });
+  const elevateAlreadyHandled = closeResult.elevated || closeResult.remaining;
 
   send({ stage: "copy", percent: 5, label: "Копирую файлы…" });
-  await copyTree(source, target, (copied, total, relative) => {
-    if (copied % 8 === 0 || copied === total) {
-      send({ stage: "copy", percent: 5 + Math.round((copied / total) * 83), label: relative });
-    }
-  });
+  await copyTree(
+    source,
+    target,
+    (copied, total, relative) => {
+      if (copied % 8 === 0 || copied === total) {
+        send({ stage: "copy", percent: 5 + Math.round((copied / total) * 83), label: relative });
+      }
+    },
+    {
+      onLocked: async () => {
+        await closeRunningInstances(target, { allowElevate: !elevateAlreadyHandled });
+      },
+    },
+  );
 
   send({ stage: "shortcuts", percent: 92, label: "Создаю ярлыки…" });
   const exe = path.join(target, EXE_NAME);

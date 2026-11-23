@@ -86,3 +86,9 @@
   background: var(--inset);
   color: var(--text);
 }
+
+@media (max-width: 520px) {
+  .tg-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

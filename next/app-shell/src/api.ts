@@ -167,6 +167,12 @@ async function errorFrom(response: Response): Promise<Error> {
   return new Error(`сервер ответил ${response.status}`);
 }
 
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(`${BASE}${path}`, init);
+  if (!response.ok) throw await errorFrom(response);
+  return response.json() as Promise<T>;
+}
+
 export async function fetchPresets(): Promise<PresetInfo[]> {
   const response = await fetch(`${BASE}/api/ws/presets`);
   if (!response.ok) throw await errorFrom(response);
@@ -263,11 +269,15 @@ export interface CheckSitesStatus {
 // Запуск фоновой проверки: сервер сам опрашивает домены, статус — по /status.
 export async function fetchCheckSites(
   domains: string[],
+  options?: { timeoutMs?: number; attempts?: number },
 ): Promise<{ ok: boolean; total: number }> {
+  const payload: { domains: string[]; timeout_ms?: number; attempts?: number } = { domains };
+  if (typeof options?.timeoutMs === "number") payload.timeout_ms = options.timeoutMs;
+  if (typeof options?.attempts === "number") payload.attempts = options.attempts;
   const response = await fetch(`${BASE}/api/check/sites`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ domains }),
+    body: JSON.stringify(payload),
   });
   if (!response.ok) throw await errorFrom(response);
   return response.json();
@@ -490,3 +500,163 @@ export async function analyzeLogFile(path: string): Promise<LogAnalyzeResponse> 
   if (!response.ok) throw await errorFrom(response);
   return response.json();
 }
+
+// ---------------------------------------------------------------------------
+// Системные списки запущенных приложений и установленных игр (/api/system/*).
+// ---------------------------------------------------------------------------
+
+export interface RunningAppInfo {
+  name: string;
+  pid: number;
+  title: string;
+  is_game: boolean;
+}
+
+export interface InstalledGameInfo {
+  id: string;
+  name: string;
+  source: string;
+  exe_hint: string;
+}
+
+export async function fetchRunningApps(): Promise<RunningAppInfo[]> {
+  const response = await fetch(`${BASE}/api/system/running-apps`);
+  if (!response.ok) throw await errorFrom(response);
+  const body = await response.json();
+  return body.apps ?? [];
+}
+
+export async function fetchInstalledGames(): Promise<InstalledGameInfo[]> {
+  const response = await fetch(`${BASE}/api/system/installed-games`);
+  if (!response.ok) throw await errorFrom(response);
+  const body = await response.json();
+  return body.games ?? [];
+}
+
+// ---------------------------------------------------------------------------
+// Глубокая диагностика CDN, Bufferbloat и игровой пинг.
+// ---------------------------------------------------------------------------
+
+export interface DeepSiteResult {
+  domain: string;
+  role: string;
+  status: SiteStatus;
+  latency_ms: number | null;
+  http_code: number | null;
+  error: string | null;
+}
+
+export interface DeepSiteResponse {
+  ok: boolean;
+  target: string;
+  main_domain: string;
+  results: DeepSiteResult[];
+  summary: {
+    ok: number;
+    slow: number;
+    blocked: number;
+  };
+  error?: string;
+}
+
+export interface BufferbloatResponse {
+  ok: boolean;
+  idle_ping_ms: number | null;
+  loaded_ping_ms: number | null;
+  delta_ms: number | null;
+  idle_jitter_ms: number;
+  loaded_jitter_ms: number;
+  packet_loss_pct: number;
+  download_mbps: number;
+  grade: string;
+  diagnosis: string;
+  error?: string;
+}
+
+export interface GameRegionInfo {
+  id: string;
+  name: string;
+  city: string;
+  host: string;
+  latency_ms: number | null;
+  reachable: boolean;
+}
+
+export interface GameRegionsResponse {
+  ok: boolean;
+  regions: GameRegionInfo[];
+  error?: string;
+}
+
+export async function checkDeepSite(target: string): Promise<DeepSiteResponse> {
+  return request<DeepSiteResponse>("/api/check/deep-site", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ target }),
+  });
+}
+
+export async function runBufferbloatCheck(): Promise<BufferbloatResponse> {
+  return request<BufferbloatResponse>("/api/check/bufferbloat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({}),
+  });
+}
+
+export async function fetchGameRegions(): Promise<GameRegionsResponse> {
+  return request<GameRegionsResponse>("/api/system/game-regions");
+}
+
+// ---------------------------------------------------------------------------
+// Встроенный туннель AmneziaWG WARP (sing-box-lx, /api/warp/tunnel/*).
+// ---------------------------------------------------------------------------
+
+export interface WarpTunnelStatus {
+  ok: boolean;
+  running: boolean;
+  pid?: number | null;
+  mode?: "split" | "full" | "proxy" | string;
+  domains?: string[];
+  endpoint?: string | null;
+  proxy_port?: number;
+  core_installed?: boolean;
+  core_path?: string | null;
+  last_error?: string | null;
+  trace?: { ok: boolean; warp?: string; ip?: string; colo?: string; latency_ms?: number } | null;
+  error?: string;
+}
+
+export async function fetchWarpTunnelStatus(): Promise<WarpTunnelStatus> {
+  return request<WarpTunnelStatus>("/api/warp/tunnel/status");
+}
+
+export async function installWarpTunnelCore(): Promise<{
+  ok: boolean;
+  core_path?: string;
+  version?: string;
+  error?: string;
+}> {
+  return request("/api/warp/tunnel/install-core", { method: "POST" });
+}
+
+export async function startWarpTunnel(opts: {
+  mode?: "split" | "full" | "proxy";
+  domains?: string[];
+  excluded_processes?: string[];
+  proxy_port?: number;
+  endpoint?: string;
+}): Promise<WarpTunnelStatus> {
+  return request<WarpTunnelStatus>("/api/warp/tunnel/start", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(opts),
+  });
+}
+
+export async function stopWarpTunnel(): Promise<WarpTunnelStatus> {
+  return request<WarpTunnelStatus>("/api/warp/tunnel/stop", {
+    method: "POST",
+  });
+}
+

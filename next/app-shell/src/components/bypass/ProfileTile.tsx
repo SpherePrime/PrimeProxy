@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { SERVICES } from "../../data/hostsServices";
-import { IconBolt, IconChevronDown, IconGlobe, IconRefresh, IconWarning } from "../Icons";
+import { IconBolt, IconChevronDown, IconGlobe, IconRefresh, IconShieldCheck, IconWarning } from "../Icons";
 import { ServiceBadge } from "../ServiceBadge";
 import { Dropdown } from "../ui/Dropdown";
 import { Switch } from "../ui/Switch";
@@ -18,32 +18,42 @@ interface ProfileTileProps {
   group: PresetGroup;
   enabled: boolean;
   disabled: boolean;
+  actionsDisabled?: boolean;
   onToggle: (target: string) => void;
   top5: ProfileScore[];
   activePreset: string;
   onSelectPreset: (target: string, presetName: string) => void;
   onFailover: (target: string) => void;
+  onBenchmarkTop5?: (target: string) => void;
+  benchmarking?: boolean;
+  onEditCustom?: () => void;
   dnsState?: TargetDnsState;
   onSelectDns?: (target: string, providerId: DnsProviderId) => void;
   onTestDns?: (target: string) => void;
   testingDns?: boolean;
   isWarpFallback?: boolean;
+  onToggleWarpTarget?: (target: string) => void;
 }
 
 export function ProfileTile({
   group,
   enabled,
   disabled,
+  actionsDisabled = false,
   onToggle,
   top5,
   activePreset,
   onSelectPreset,
   onFailover,
+  onBenchmarkTop5,
+  benchmarking = false,
+  onEditCustom,
   dnsState,
   onSelectDns,
   onTestDns,
   testingDns,
   isWarpFallback,
+  onToggleWarpTarget,
 }: ProfileTileProps) {
   const [isOpen, setIsOpen] = useState(false);
 
@@ -129,6 +139,17 @@ export function ProfileTile({
           </span>
         </button>
 
+        {onEditCustom && (
+          <button
+            type="button"
+            className="btn btn--ghost btn--xs"
+            onClick={onEditCustom}
+            title="Редактировать домены своего сервиса"
+          >
+            изм.
+          </button>
+        )}
+
         <button
           type="button"
           className={`tile__top-toggle ${isOpen ? "is-active" : ""}`}
@@ -199,7 +220,7 @@ export function ProfileTile({
                         type="button"
                         className="btn btn--outline btn--xs"
                         onClick={() => onSelectPreset(group.target, profile.name)}
-                        disabled={disabled}
+                        disabled={actionsDisabled}
                       >
                         Выбрать
                       </button>
@@ -211,11 +232,23 @@ export function ProfileTile({
           </ul>
 
           <div className="tile__top5-actions">
+            {onBenchmarkTop5 && (
+              <button
+                type="button"
+                className="btn btn--outline btn--xs"
+                onClick={() => onBenchmarkTop5(group.target)}
+                disabled={actionsDisabled || benchmarking || top5.length === 0}
+                title="Поочерёдно протестировать профили Топ-5 в реальной сети и выбрать самый быстрый"
+              >
+                {benchmarking ? <span className="spinner spinner--sm" /> : <IconBolt size={12} />}
+                <span>{benchmarking ? "Тестирую…" : "Живой тест профилей"}</span>
+              </button>
+            )}
             <button
               type="button"
               className="btn btn--ghost btn--xs"
               onClick={() => onFailover(group.target)}
-              disabled={disabled || top5.length < 2}
+              disabled={actionsDisabled || top5.length < 2}
               title="Имитировать сбой профиля №1 и автоматически переключиться на 2-й лучший"
             >
               <IconWarning size={13} />
@@ -255,7 +288,7 @@ export function ProfileTile({
                   options={DNS_OPTIONS}
                   onChange={(val) => onSelectDns?.(group.target, val as DnsProviderId)}
                   label={`DNS для ${group.target}`}
-                  disabled={disabled}
+                  disabled={actionsDisabled}
                   size="sm"
                 />
               </div>
@@ -264,7 +297,7 @@ export function ProfileTile({
                 type="button"
                 className="btn btn--outline btn--xs"
                 onClick={() => onTestDns?.(group.target)}
-                disabled={disabled || testingDns}
+                disabled={actionsDisabled || testingDns}
                 title="Проверить отклик DNS и разрешить чистый IP для сервиса"
               >
                 {testingDns ? <span className="spinner spinner--sm" /> : <IconRefresh size={12} />}
@@ -275,11 +308,27 @@ export function ProfileTile({
                 type="button"
                 className="btn btn--ghost btn--xs"
                 onClick={() => onSelectDns?.(group.target, "system")}
-                disabled={disabled}
+                disabled={actionsDisabled}
                 title="Сбросить DNS на системный по умолчанию"
               >
                 <span>Сбросить DNS</span>
               </button>
+
+              {onToggleWarpTarget && (
+                <button
+                  type="button"
+                  className={`btn btn--xs ${isWarpFallback ? "btn--accent" : "btn--outline"}`}
+                  onClick={() => onToggleWarpTarget(group.target)}
+                  disabled={actionsDisabled}
+                  aria-pressed={Boolean(isWarpFallback)}
+                  title="Направить трафик и DoH DNS этого сервиса через Cloudflare WARP (без локальной подмены hosts)"
+                >
+                  <IconShieldCheck size={12} />
+                  <span>
+                    {isWarpFallback ? "Трафик и DNS через WARP (вкл.)" : "Трафик и DNS через WARP"}
+                  </span>
+                </button>
+              )}
             </div>
           </div>
         </div>

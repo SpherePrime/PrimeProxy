@@ -1,10 +1,55 @@
-const fs = require("original-fs");
+const crypto = require("crypto");
 const path = require("path");
 
-function listFiles(root) {
+let fs;
+try {
+  fs = require("original-fs");
+} catch (_) {
+  fs = require("fs");
+}
+
+const LOCK_ERROR_CODES = new Set(["EBUSY", "EPERM", "EACCES", "UNKNOWN", "ENOTEMPTY"]);
+
+function isLockErrorCode(code) {
+  return typeof code === "string" && LOCK_ERROR_CODES.has(code);
+}
+
+function sha256File(filePath, fsImpl = fs) {
+  const hash = crypto.createHash("sha256");
+  if (typeof fsImpl.openSync === "function" && typeof fsImpl.readSync === "function") {
+    const fd = fsImpl.openSync(filePath, "r");
+    try {
+      const buffer = Buffer.allocUnsafe(65536);
+      let bytesRead = 0;
+      while ((bytesRead = fsImpl.readSync(fd, buffer, 0, buffer.length, null)) > 0) {
+        hash.update(buffer.subarray(0, bytesRead));
+      }
+      return hash.digest("hex");
+    } finally {
+      fsImpl.closeSync(fd);
+    }
+  }
+  hash.update(fsImpl.readFileSync(filePath));
+  return hash.digest("hex");
+}
+
+function filesIdentical(src, dst, fsImpl = fs) {
+  try {
+    if (!fsImpl.existsSync(src) || !fsImpl.existsSync(dst)) return false;
+    const srcStat = fsImpl.statSync(src);
+    const dstStat = fsImpl.statSync(dst);
+    if (!srcStat.isFile() || !dstStat.isFile()) return false;
+    if (srcStat.size !== dstStat.size) return false;
+    return sha256File(src, fsImpl) === sha256File(dst, fsImpl);
+  } catch (_) {
+    return false;
+  }
+}
+
+function listFiles(root, fsImpl = fs) {
   const result = [];
   const walk = (dir) => {
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    for (const entry of fsImpl.readdirSync(dir, { withFileTypes: true })) {
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) walk(full);
       else result.push(full);
@@ -14,78 +59,85 @@ function listFiles(root) {
   return result;
 }
 
-function folderSizeKb(root) {
-  return Math.round(listFiles(root).reduce((total, file) => total + fs.statSync(file).size, 0) / 1024);
+function folderSizeKb(root, fsImpl = fs) {
+  return Math.round(listFiles(root, fsImpl).reduce((total, file) => total + fsImpl.statSync(file).size, 0) / 1024);
 }
 
-async function copyTree(source, target, onProgress) {
-  const files = listFiles(source);
-  fs.mkdirSync(target, { recursive: true });
+async function copyTree(source, target, onProgress, options = {}) {
+  const activeFs = options.fs || fs;
+  const maxAttempts = Number.isInteger(options.maxAttempts) && options.maxAttempts > 0 ? options.maxAttempts : 6;
+  const baseDelayMs = typeof options.retryDelayMs === "number" && options.retryDelayMs >= 0 ? options.retryDelayMs : 300;
+  const files = listFiles(source, activeFs);
+  activeFs.mkdirSync(target, { recursive: true });
+
   let copied = 0;
+  let onLockedCalled = false;
+
   for (const file of files) {
     const relative = path.relative(source, file);
     const destination = path.join(target, relative);
-    fs.mkdirSync(path.dirname(destination), { recursive: true });
-    
+    activeFs.mkdirSync(path.dirname(destination), { recursive: true });
+
     let lastErr = null;
-    for (let attempt = 0; attempt < 6; attempt++) {
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
       try {
-        await fs.promises.copyFile(file, destination);
+        await activeFs.promises.copyFile(file, destination);
         lastErr = null;
         break;
       } catch (error) {
         lastErr = error;
-        if (error.code === "EBUSY" || error.code === "EPERM") {
-          // Если файл уже существует в назначении и совпадает по размеру (например,
-          // системный драйвер WinDivert, удерживаемый ядром Windows), считаем его успешно скопированным.
-          try {
-            if (fs.existsSync(destination)) {
-              const srcStat = fs.statSync(file);
-              const dstStat = fs.statSync(destination);
-              if (srcStat.size === dstStat.size && srcStat.size > 0) {
-                lastErr = null;
-                break;
-              }
-            }
-          } catch (_) {}
-
-          // Если файл действительно заблокирован сторонним процессом, гасим остаточные сторонние процессы
-          try {
-            const myPid = process.pid;
-            const ps = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-            const script = [
-              "Stop-Service -Name 'WinDivert', 'WinDivert14' -Force -ErrorAction SilentlyContinue",
-              "Get-Process -Name 'primecore-server', 'winws2', 'killall' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue",
-              "Get-CimInstance Win32_Process -Filter \"Name = 'PrimeBypass.exe'\" -ErrorAction SilentlyContinue | Where-Object {",
-              "  $p = $_.ExecutablePath",
-              "  if (-not $p) { return $false }",
-              "  if ($p -like '*PrimeBypassSetup*') { return $false }",
-              `  if ($_.ProcessId -eq ${myPid}) { return $false }`,
-              "  return $true",
-              "} | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }",
-            ].join("; ");
-            require("child_process").execFileSync(ps, ["-NoProfile", "-NonInteractive", "-Command", script], {
-              stdio: "ignore",
-              windowsHide: true,
-            });
-          } catch (_) {}
-          await new Promise((resolve) => setTimeout(resolve, 500));
-        } else {
+        if (!isLockErrorCode(error && error.code)) {
           throw error;
+        }
+
+        // Если файл удерживается системой/Chromium/WinDivert, но совпадает по размеру и SHA-256 — он уже актуален.
+        if (filesIdentical(file, destination, activeFs)) {
+          lastErr = null;
+          break;
+        }
+
+        if (!onLockedCalled && typeof options.onLocked === "function") {
+          onLockedCalled = true;
+          try {
+            await options.onLocked(relative, error);
+          } catch (_) {
+            // Ошибку очистки не пробрасываем сразу — повторяем копирование и при провале покажем понятное сообщение.
+          }
+        }
+
+        if (attempt + 1 < maxAttempts) {
+          const delay = baseDelayMs * (attempt + 1);
+          if (delay > 0) {
+            await new Promise((resolve) => setTimeout(resolve, delay));
+          }
         }
       }
     }
+
     if (lastErr) {
-      throw new Error(`Файл "${relative}" заблокирован. Закройте запущенный PrimeBypass и повторите установку.`);
+      throw new Error(
+        `Файл "${relative}" занят запущенным PrimeBypass. Закройте приложение через значок в трее и повторите установку.`,
+      );
     }
+
     copied += 1;
-    onProgress(copied, files.length, relative);
+    if (typeof onProgress === "function") {
+      onProgress(copied, files.length, relative);
+    }
   }
+
   return files.length;
 }
 
-function removePath(target) {
-  fs.rmSync(target, { recursive: true, force: true });
+function removePath(target, fsImpl = fs) {
+  fsImpl.rmSync(target, { recursive: true, force: true });
 }
 
-module.exports = { listFiles, folderSizeKb, copyTree, removePath };
+module.exports = {
+  listFiles,
+  folderSizeKb,
+  copyTree,
+  removePath,
+  isLockErrorCode,
+  filesIdentical,
+};

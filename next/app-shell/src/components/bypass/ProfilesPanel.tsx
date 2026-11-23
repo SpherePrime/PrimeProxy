@@ -1,12 +1,14 @@
 import { useState } from "react";
-import { IconBolt, IconClock, IconGlobe, IconPlus, IconShieldCheck } from "../Icons";
+import { IconBolt, IconClose, IconPlus, IconShieldCheck } from "../Icons";
 import { EmptyState } from "../ui/EmptyState";
 import { Notice } from "../ui/Notice";
 import { Panel } from "../ui/Panel";
 import { SearchBox } from "../ui/SearchBox";
 import { Segmented } from "../ui/Segmented";
+import { Switch } from "../ui/Switch";
 import { CustomService } from "./customServices";
 import { CustomServiceModal } from "./CustomServiceModal";
+import { ExclusionPickerModal } from "./ExclusionPickerModal";
 import { categorizeProfiles, isEnabled, ProfileMode } from "./presetCatalog";
 import { ProfileTile } from "./ProfileTile";
 import type { BypassModel } from "./useBypass";
@@ -21,12 +23,15 @@ function formatCountdown(seconds: number): string {
 function AutoSmartCard({
   model,
   onAddCustom,
+  onOpenExclusions,
 }: {
   model: BypassModel;
   onAddCustom: () => void;
+  onOpenExclusions: () => void;
 }) {
-  const locked = model.running || model.busy || model.autoRunning;
+  const checkLocked = model.busy || model.autoRunning || model.offline;
   const blockedTargets = model.specificGroups.filter((g) => isEnabled(g.target, model.enabledMap));
+  const hasExclusions = model.excludedTargets.length > 0 || model.excludedApps.length > 0;
 
   return (
     <div className="auto-smart">
@@ -35,7 +40,7 @@ function AutoSmartCard({
           <IconBolt size={24} />
         </span>
         <div className="auto-smart__body">
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+          <div className="auto-smart__head">
             <h3 className="auto-smart__title">Умный автоматический режим</h3>
             <button
               type="button"
@@ -48,7 +53,7 @@ function AutoSmartCard({
             </button>
           </div>
           <p className="auto-smart__desc">
-            Движок автономно отслеживает блокировки каждый час. При недоступности сервиса автоматически находит и ставит лучший профиль обхода из Топ-5 с наименьшим пингом и оптимальный чистый DNS. Работающие напрямую сервисы пропускаются без лишнего вмешательства.
+            Движок автоматически проверяет блокировки при запуске, переключении режима и нажатии «Включить», а также контролирует доступность каждые {model.checkIntervalMinutes} мин. Для заблокированных сервисов подбирается лучший безопасный профиль из Топ-5 с наименьшим пингом и оптимальный чистый DNS, а работающие напрямую сайты пропускаются.
           </p>
 
           <div className="auto-smart__stats">
@@ -58,18 +63,104 @@ function AutoSmartCard({
             <span className="chip chip--mute chip--sm">
               🌐 Напрямую: {model.autoDirectCount} сервисов
             </span>
+            {model.excludeGames && (
+              <span
+                className="chip chip--ok chip--sm"
+                title="Настройка «Не трогать игры» включена в Настройках"
+              >
+                🛡 Игры исключены (Настройки)
+              </span>
+            )}
             {model.warpFallbackTargets && model.warpFallbackTargets.length > 0 && (
               <span
                 className="chip chip--sm"
                 style={{ borderColor: "rgba(238, 133, 12, 0.4)", color: "#EE850C", background: "rgba(238, 133, 12, 0.12)" }}
-                title="Автоматический резервный туннель Cloudflare WARP для сервисов с жесткой блокировкой IP"
+                title="Автоматический резервный туннель Cloudflare WARP (трафик + DoH DNS)"
               >
-                ⚡ WARP Резерв: {model.warpFallbackTargets.length}
+                ⚡ WARP Резерв ({model.warpFallbackTargets.length}): {model.warpFallbackTargets.join(", ")}
               </span>
             )}
             <span className="chip chip--sm">
               ⏱ Автопроверка: каждые {model.checkIntervalMinutes} мин · Следующая через {formatCountdown(model.nextCheckSeconds)}
             </span>
+          </div>
+
+          {model.autoNote && (
+            <div className="auto-smart__note" role="status" aria-live="polite">
+              <Notice tone="ok">{model.autoNote}</Notice>
+            </div>
+          )}
+
+          <div className="auto-smart__option">
+            <div className="auto-smart__option-text">
+              <span className="auto-smart__option-label">
+                Авто-WARP (трафик + DNS) для непробиваемых сервисов
+              </span>
+              <span className="auto-smart__option-desc">
+                Если ни один DPI-конфиг не пробивает блокировку сервиса, автоматически включает Cloudflare WARP (warp+doh) точечно для него.
+              </span>
+            </div>
+            <Switch
+              on={model.autoWarpFallback}
+              label="Авто-WARP (трафик + DNS) для непробиваемых сервисов"
+              onToggle={model.onToggleAutoWarpFallback}
+              disabled={model.busy || model.autoRunning}
+            />
+          </div>
+
+          <div className="auto-smart__exclusions">
+            <div className="auto-smart__exclusions-head">
+              <span className="auto-smart__exclusions-label">
+                <IconShieldCheck size={14} />
+                <span>Исключения (не обходить)</span>
+              </span>
+              <button
+                type="button"
+                className="btn btn--outline btn--xs"
+                onClick={onOpenExclusions}
+                disabled={model.busy || model.autoRunning}
+              >
+                <span>Выбрать из запущенных / сервисы</span>
+              </button>
+            </div>
+
+            {hasExclusions ? (
+              <div className="auto-smart__exclusions-list">
+                {model.excludedTargets.map((target) => (
+                  <span key={`target-${target}`} className="chip chip--sm exclusion-chip">
+                    <span>{target}</span>
+                    <button
+                      type="button"
+                      className="exclusion-chip__remove"
+                      onClick={() => model.toggleExcludedTarget(target)}
+                      aria-label={`Удалить ${target} из исключений`}
+                      title="Убрать из исключений"
+                    >
+                      <IconClose size={11} />
+                    </button>
+                  </span>
+                ))}
+                {model.excludedApps.map((app) => (
+                  <span key={`app-${app.name}`} className="chip chip--sm exclusion-chip">
+                    <span className="mono">{app.name}</span>
+                    {app.title ? <span className="exclusion-chip__title">({app.title})</span> : null}
+                    <button
+                      type="button"
+                      className="exclusion-chip__remove"
+                      onClick={() => model.toggleExcludedApp(app)}
+                      aria-label={`Удалить ${app.name} из исключений`}
+                      title="Убрать из исключений"
+                    >
+                      <IconClose size={11} />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            ) : (
+              <span className="auto-smart__exclusions-empty">
+                Нет исключений — при автоподборе проверяются все сервисы каталога.
+              </span>
+            )}
           </div>
 
           {blockedTargets.length > 0 && (
@@ -92,15 +183,21 @@ function AutoSmartCard({
             <button
               type="button"
               className="btn btn--outline btn--sm"
-              onClick={() => void model.runAutoPick()}
-              disabled={locked || model.offline}
-              title="Запустить диагностику всех сайтов и подобрать лучшие профили прямо сейчас"
+              onClick={() => void model.runAutoPick({ autoStart: true, forceFull: true })}
+              disabled={checkLocked}
+              title={
+                model.running
+                  ? "Полностью перебрать конфиги DPI, DNS и при необходимости подключить WARP для заблокированных сервисов"
+                  : "Запустить полную диагностику, подбор конфигов DPI, DNS и запуск обхода"
+              }
             >
               {model.autoRunning ? <span className="spinner" /> : <IconBolt size={14} />}
               <span>
                 {model.autoRunning
                   ? `Проверяю ${model.autoProgress.done}/${model.autoProgress.total}…`
-                  : "Проверить и подобрать сейчас"}
+                  : model.running
+                    ? "Переподбор конфигов, DNS и WARP"
+                    : "Проверить и подобрать сейчас"}
               </span>
             </button>
           </div>
@@ -119,7 +216,8 @@ function ProfileGrid({
   onAddCustom: () => void;
   onEditCustom: (service: CustomService) => void;
 }) {
-  const locked = model.running || model.busy || model.autoRunning;
+  const locked = model.running || model.busy || model.autoRunning || Boolean(model.benchmarkingTarget);
+  const actionsLocked = model.busy || model.autoRunning || Boolean(model.benchmarkingTarget);
   const categories = categorizeProfiles(model.visibleProfiles);
 
   return (
@@ -179,34 +277,27 @@ function ProfileGrid({
                 (c) => c.name.toLowerCase() === group.target.toLowerCase(),
               );
               return (
-                <div key={group.target} style={{ position: "relative" }}>
-                  <ProfileTile
-                    group={group}
-                    enabled={isEnabled(group.target, model.enabledMap)}
-                    disabled={locked}
-                    onToggle={model.toggleGroup}
-                    top5={model.getTop5(group.target, group.presets)}
-                    activePreset={model.chosenFor(group)}
-                    onSelectPreset={model.selectPreset}
-                    onFailover={model.triggerFailover}
-                    dnsState={model.dnsMap[group.target]}
-                    onSelectDns={model.selectDns}
-                    onTestDns={model.testDns}
-                    testingDns={model.testingDnsTarget === group.target}
-                    isWarpFallback={model.warpFallbackTargets?.includes(group.target)}
-                  />
-                  {customMatch && (
-                    <button
-                      type="button"
-                      className="btn btn--ghost btn--xs"
-                      style={{ position: "absolute", top: 8, right: 60, fontSize: 10, padding: "1px 6px" }}
-                      onClick={() => onEditCustom(customMatch)}
-                      title="Редактировать домены своего сервиса"
-                    >
-                      изм.
-                    </button>
-                  )}
-                </div>
+                <ProfileTile
+                  key={group.target}
+                  group={group}
+                  enabled={isEnabled(group.target, model.enabledMap)}
+                  disabled={locked}
+                  actionsDisabled={actionsLocked}
+                  onToggle={model.toggleGroup}
+                  top5={model.getTop5(group.target, group.presets)}
+                  activePreset={model.chosenFor(group)}
+                  onSelectPreset={model.selectPreset}
+                  onFailover={model.triggerFailover}
+                  onBenchmarkTop5={model.benchmarkTop5}
+                  benchmarking={model.benchmarkingTarget === group.target}
+                  onEditCustom={customMatch ? () => onEditCustom(customMatch) : undefined}
+                  dnsState={model.dnsMap[group.target]}
+                  onSelectDns={model.selectDns}
+                  onTestDns={model.testDns}
+                  testingDns={model.testingDnsTarget === group.target}
+                  isWarpFallback={model.warpFallbackTargets?.includes(group.target)}
+                  onToggleWarpTarget={model.toggleWarpForTarget}
+                />
               );
             })}
           </div>
@@ -219,6 +310,7 @@ function ProfileGrid({
 export function ProfilesPanel({ model }: { model: BypassModel }) {
   const [modalOpen, setModalOpen] = useState(false);
   const [editingService, setEditingService] = useState<CustomService | null>(null);
+  const [exclusionModalOpen, setExclusionModalOpen] = useState(false);
 
   const handleOpenAdd = () => {
     setEditingService(null);
@@ -254,12 +346,18 @@ export function ProfilesPanel({ model }: { model: BypassModel }) {
         />
       }
     >
-      <div className="notices">
-        {model.autoNote && <Notice tone="ok">{model.autoNote}</Notice>}
-      </div>
+      {model.effectiveMode !== "auto" && model.autoNote && (
+        <div className="notices">
+          <Notice tone="ok">{model.autoNote}</Notice>
+        </div>
+      )}
 
       {model.effectiveMode === "auto" ? (
-        <AutoSmartCard model={model} onAddCustom={handleOpenAdd} />
+        <AutoSmartCard
+          model={model}
+          onAddCustom={handleOpenAdd}
+          onOpenExclusions={() => setExclusionModalOpen(true)}
+        />
       ) : model.presets.length === 0 ? (
         <EmptyState title="Каталог не загружен" loading={!model.pollError}>
           {model.pollError ? "Ядро недоступно — проверьте локальный API." : "Загружаю каталог ядра…"}
@@ -277,6 +375,17 @@ export function ProfilesPanel({ model }: { model: BypassModel }) {
         onClose={() => setModalOpen(false)}
         service={editingService}
         onSaved={handleSaved}
+      />
+
+      <ExclusionPickerModal
+        isOpen={exclusionModalOpen}
+        onClose={() => setExclusionModalOpen(false)}
+        excludedTargets={model.excludedTargets}
+        excludedApps={model.excludedApps}
+        catalogTargets={model.specificGroups.map((g) => g.target)}
+        onToggleTarget={model.toggleExcludedTarget}
+        onToggleApp={model.toggleExcludedApp}
+        onClearAll={model.clearExclusions}
       />
     </Panel>
   );

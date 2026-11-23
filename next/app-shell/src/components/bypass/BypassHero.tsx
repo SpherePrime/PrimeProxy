@@ -3,7 +3,6 @@ import { PowerButton } from "../ui/PowerButton";
 import type { BypassModel } from "./useBypass";
 
 function targetSummary(model: BypassModel): string {
-  if (model.effectiveMode === "all") return "все приложения и сайты";
   const count = model.enabledTargets.length;
   if (count === 0) return "ничего не выбрано";
   if (count <= 3) return model.enabledTargets.join(", ");
@@ -26,6 +25,12 @@ function stateCopy(model: BypassModel) {
       note: "Пара секунд — собираю план запуска.",
     };
   }
+  if (model.autoRunning) {
+    return {
+      word: <>Проверяю сервисы…</>,
+      note: `Авто-подбор: проверено ${model.autoProgress.done} из ${model.autoProgress.total}. Ищу оптимальные профили${model.excludeGames ? " (игры не затрагиваются)" : ""}.`,
+    };
+  }
   if (model.running) {
     return {
       word: (
@@ -35,7 +40,7 @@ function stateCopy(model: BypassModel) {
       ),
       note:
         model.effectiveMode === "auto"
-          ? `Умный авто-режим: защищено ${model.autoBlockedCount} сервисов, остальные идут напрямую без задержек.`
+          ? `Умный авто-режим: защищено ${model.autoBlockedCount} сервисов, остальные идут напрямую без задержек${model.excludeGames ? " (игры не затрагиваются)" : ""}.`
           : `Работает: ${targetSummary(model)}.`,
     };
   }
@@ -43,7 +48,7 @@ function stateCopy(model: BypassModel) {
     word: <>Обход выключен</>,
     note:
       model.effectiveMode === "auto"
-        ? "Умный режим: каждый час проверяет доступность сайтов, выставляет лучший профиль из Топ-5 для заблокированных и пропускает работающие напрямую."
+        ? `Умный режим: автоматически проверяет доступность сайтов, выставляет лучший профиль из Топ-5 для заблокированных и пропускает работающие напрямую${model.excludeGames ? " (игры не затрагиваются)" : ""}.`
         : `Нажмите кнопку — обход включится выборочно для отмеченных сервисов: ${targetSummary(model)}.`,
   };
 }
@@ -54,7 +59,7 @@ export function BypassHero({ model }: { model: BypassModel }) {
   const rightsTone = !model.rightsKnown ? "tone-mute" : model.rightsGranted ? "tone-ok" : "tone-warn";
 
   return (
-    <section className={`hero hero--compact ${model.running ? "is-on" : ""}`} aria-busy={model.busy}>
+    <section className={`hero hero--compact ${model.running ? "is-on" : ""}`} aria-busy={model.busy || model.autoRunning}>
       <PowerButton
         on={model.running}
         busy={model.busy}

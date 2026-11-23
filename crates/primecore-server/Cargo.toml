@@ -27,6 +27,7 @@ primecore-release = { path = "../primecore-release" }
 primecore-versions = { path = "../primecore-versions" }
 primecore-ws = { path = "../primecore-ws" }
 primecore-telegram = { path = "../primecore-telegram" }
+primecore-diagnostics.workspace = true
 # Живой туннель Telegram: SOCKS5 на входе, WSS к фронту на выходе.
 tokio-rustls.workspace = true
 rustls.workspace = true

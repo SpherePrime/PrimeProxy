@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { fetchTgProxy, startTgProxy } from "../../api";
 import { AppSettings, filesBridge, settingsBridge } from "../../electronBridge";
+import { saveExcludeGames } from "../bypass/presetCatalog";
 import { IconCheck, IconClose, IconExternal, IconRefresh, IconSend, IconSettings } from "../Icons";
 import { Dropdown } from "../ui/Dropdown";
 import { Switch } from "../ui/Switch";
@@ -29,6 +30,7 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
     autoBypass: false,
     autoTelegram: false,
     autoWarp: false,
+    excludeGames: false,
     checkIntervalMinutes: 60,
   });
   const [checkingUpdate, setCheckingUpdate] = useState(false);
@@ -49,12 +51,14 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
   const toggle = async (key: keyof AppSettings) => {
     const nextVal = !settings[key];
     const patch: Partial<AppSettings> = { [key]: nextVal };
-    setSettings((prev) => ({ ...prev, ...patch }));
+    const optimistic = { ...settings, ...patch };
+    setSettings(optimistic);
     try {
       const res = await settingsBridge().save(patch);
-      if (res && res.settings) {
-        setSettings(res.settings);
-      }
+      const saved = res && res.settings ? res.settings : optimistic;
+      setSettings(saved);
+      saveExcludeGames(Boolean(saved.excludeGames));
+      window.dispatchEvent(new CustomEvent("pp:settings-changed", { detail: saved }));
     } catch (err) {
       console.error("Failed to save setting:", err);
     }
@@ -63,12 +67,14 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
   const changeInterval = async (val: string) => {
     const minutes = Number(val) || 60;
     const patch: Partial<AppSettings> = { checkIntervalMinutes: minutes };
-    setSettings((prev) => ({ ...prev, ...patch }));
+    const optimistic = { ...settings, ...patch };
+    setSettings(optimistic);
     try {
       const res = await settingsBridge().save(patch);
-      if (res && res.settings) {
-        setSettings(res.settings);
-      }
+      const saved = res && res.settings ? res.settings : optimistic;
+      setSettings(saved);
+      saveExcludeGames(Boolean(saved.excludeGames));
+      window.dispatchEvent(new CustomEvent("pp:settings-changed", { detail: saved }));
     } catch (err) {
       console.error("Failed to save interval:", err);
     }
@@ -197,6 +203,20 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
                 on={settings.autoWarp}
                 label="Автозапуск Cloudflare WARP"
                 onToggle={() => void toggle("autoWarp")}
+              />
+            </div>
+
+            <div className="setting-row">
+              <div className="setting-info">
+                <span className="setting-label">Не трогать игры</span>
+                <span className="setting-desc">
+                  При включении автоподбор пропускает игровые сервисы (Steam, Roblox, Epic Games, Riot/Valorant и др.) и избегает пресетов с широкими игровыми UDP-портами.
+                </span>
+              </div>
+              <Switch
+                on={Boolean(settings.excludeGames)}
+                label="Не трогать игры"
+                onToggle={() => void toggle("excludeGames")}
               />
             </div>
 

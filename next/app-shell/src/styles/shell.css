@@ -106,9 +106,9 @@
   position: relative;
   z-index: 5;
   display: grid;
-  grid-template-columns: minmax(180px, 1fr) auto minmax(180px, 1fr);
+  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
-  gap: 16px;
+  gap: 14px;
   height: 60px;
   flex-shrink: 0;
   padding-left: 18px;
@@ -151,12 +151,21 @@
 
 .nav {
   display: flex;
+  justify-self: center;
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
   gap: 2px;
   padding: 4px;
   border: 1px solid var(--line);
   border-radius: 14px;
   background: rgba(10, 10, 10, 0.6);
   -webkit-app-region: no-drag;
+}
+
+.nav::-webkit-scrollbar {
+  display: none;
 }
 
 .nav__item {
@@ -319,13 +328,24 @@
   outline: none;
 }
 
-@media (max-width: 1180px) {
+@media (max-width: 1420px) {
   .nav__label {
     display: none;
   }
 
   .nav__item {
     padding: 0 11px;
+  }
+}
+
+@media (max-width: 900px) {
+  .topbar {
+    gap: 10px;
+    padding-left: 12px;
+  }
+
+  .brand__name {
+    display: none;
   }
 }
 

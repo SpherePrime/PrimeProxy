@@ -1,6 +1,8 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
+import { fetchRunningApps, RunningAppInfo } from "../../api";
 import { filesBridge } from "../../electronBridge";
-import { IconApp, IconClose, IconFolder, IconGlobe, IconPlus, IconTrash } from "../Icons";
+import { IconApp, IconClose, IconFolder, IconGlobe, IconPlus, IconRefresh, IconTrash } from "../Icons";
 import { CustomService, addCustomService, removeCustomService, updateCustomService } from "./customServices";
 import "../../styles/components/settings.css";
 
@@ -18,8 +20,54 @@ export function CustomServiceModal({ isOpen, onClose, service, onSaved }: Custom
   const [exePath, setExePath] = useState(service?.exePath || "");
   const [processesText, setProcessesText] = useState((service?.processes || []).join(", "));
   const [error, setError] = useState<string | null>(null);
+  const [showRunningPicker, setShowRunningPicker] = useState(false);
+  const [runningApps, setRunningApps] = useState<RunningAppInfo[]>([]);
+  const [loadingRunning, setLoadingRunning] = useState(false);
+  const [runningError, setRunningError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setKind(service?.kind || "site");
+    setName(service?.name || "");
+    setDomainsText((service?.domains || []).join("\n"));
+    setExePath(service?.exePath || "");
+    setProcessesText((service?.processes || []).join(", "));
+    setError(null);
+    setShowRunningPicker(false);
+    setRunningError(null);
+  }, [isOpen, service]);
 
   if (!isOpen) return null;
+
+  const loadRunningApps = async () => {
+    setLoadingRunning(true);
+    setRunningError(null);
+    try {
+      const list = await fetchRunningApps();
+      setRunningApps(list);
+    } catch {
+      setRunningError("Не удалось загрузить список запущенных приложений.");
+    } finally {
+      setLoadingRunning(false);
+    }
+  };
+
+  const handleToggleRunningPicker = () => {
+    const next = !showRunningPicker;
+    setShowRunningPicker(next);
+    if (next) {
+      void loadRunningApps();
+    }
+  };
+
+  const handleSelectRunningApp = (app: RunningAppInfo) => {
+    const cleanExe = app.name.replace(/\.exe$/i, "");
+    const suggestedName = cleanExe.charAt(0).toUpperCase() + cleanExe.slice(1);
+    setName(suggestedName);
+    setProcessesText(app.name);
+    setShowRunningPicker(false);
+    setError(null);
+  };
 
   const handlePickExe = async () => {
     try {
@@ -88,7 +136,7 @@ export function CustomServiceModal({ isOpen, onClose, service, onSaved }: Custom
     }
   };
 
-  return (
+  return createPortal(
     <div className="modal-backdrop" onClick={onClose} role="dialog" aria-modal="true">
       <div className="modal-dialog" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 500 }}>
         <div className="modal-header">
@@ -155,20 +203,72 @@ export function CustomServiceModal({ isOpen, onClose, service, onSaved }: Custom
             <>
               <div className="field">
                 <label className="field__label">Исполняемый файл (.exe)</label>
-                <div style={{ display: "flex", gap: 8 }}>
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                   <input
                     type="text"
                     className="input"
                     placeholder="C:\Program Files\App\app.exe или имя файла"
                     value={exePath}
                     onChange={(e) => setExePath(e.target.value)}
-                    style={{ flex: 1 }}
+                    style={{ flex: "1 1 180px" }}
                   />
                   <button type="button" className="btn btn--outline btn--sm" onClick={handlePickExe}>
                     <IconFolder size={14} />
                     <span>Обзор…</span>
                   </button>
+                  <button
+                    type="button"
+                    className={`btn btn--sm ${showRunningPicker ? "btn--accent" : "btn--outline"}`}
+                    onClick={handleToggleRunningPicker}
+                    aria-expanded={showRunningPicker}
+                  >
+                    <IconApp size={14} />
+                    <span>Выбрать из запущенных</span>
+                  </button>
                 </div>
+
+                {showRunningPicker && (
+                  <div className="running-picker">
+                    <div className="running-picker__head">
+                      <span>Запущенные приложения и игры</span>
+                      <button
+                        type="button"
+                        className="btn btn--ghost btn--xs"
+                        onClick={() => void loadRunningApps()}
+                        disabled={loadingRunning}
+                        title="Обновить список"
+                      >
+                        <IconRefresh size={12} />
+                        <span>Обновить</span>
+                      </button>
+                    </div>
+                    {runningError && (
+                      <div className="notice notice--warn" style={{ padding: "8px 10px", fontSize: 12 }}>
+                        {runningError}
+                      </div>
+                    )}
+                    {loadingRunning ? (
+                      <div className="running-picker__empty">Загружаю процессы…</div>
+                    ) : runningApps.length === 0 ? (
+                      <div className="running-picker__empty">Запущенные приложения не найдены.</div>
+                    ) : (
+                      <div className="running-picker__list">
+                        {runningApps.map((app) => (
+                          <button
+                            key={`${app.name}-${app.pid}`}
+                            type="button"
+                            className="running-picker__item"
+                            onClick={() => handleSelectRunningApp(app)}
+                          >
+                            <span className="running-picker__name mono">{app.name}</span>
+                            {app.title && <span className="running-picker__title">{app.title}</span>}
+                            {app.is_game && <span className="chip chip--accent chip--xs">Игра</span>}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
               <div className="field">
@@ -238,6 +338,7 @@ export function CustomServiceModal({ isOpen, onClose, service, onSaved }: Custom
           </div>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

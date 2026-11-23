@@ -15,6 +15,8 @@ mod hosts_file_api;
 mod log_analyzer_api;
 mod tg_api;
 mod tg_mtproto;
+pub mod system_api;
+pub mod warp_api;
 #[cfg(windows)]
 mod dns_windows;
 #[cfg(windows)]
@@ -43,6 +45,7 @@ struct App {
     check: check_api::CheckState,
     dns_extra: dns_extra_api::DnsExtraState,
     tg: tg_api::TgState,
+    warp: warp_api::WarpTunnelState,
 }
 
 impl App {
@@ -55,6 +58,7 @@ impl App {
             check: check_api::CheckState::production(),
             dns_extra: dns_extra_api::DnsExtraState::production(),
             tg: tg_api::TgState::production(),
+            warp: warp_api::WarpTunnelState::production(),
         }
     }
 }
@@ -627,6 +631,8 @@ pub(crate) fn router(app: App) -> Router {
         .route("/api/dns/domain_lookup", get(dns_api::domain_lookup))
         .route("/api/check/sites", post(check_api::sites))
         .route("/api/check/sites/status", get(check_api::status))
+        .route("/api/check/deep-site", post(check_api::deep_site))
+        .route("/api/check/bufferbloat", post(check_api::bufferbloat))
         .route("/api/dns/current", get(dns_extra_api::current))
         .route("/api/dns/query", post(dns_extra_api::query))
         .route("/api/dns/set", post(dns_extra_api::set))
@@ -650,6 +656,16 @@ pub(crate) fn router(app: App) -> Router {
         .route("/api/ws/logs", get(ws_api::logs))
         .route("/api/ws/privilege", get(ws_api::privilege))
         .route("/api/ws/privilege/grant", post(ws_api::privilege_grant))
+        .route("/api/warp/trace", get(warp_api::trace))
+        .route("/api/warp/scan-endpoints", post(warp_api::scan_endpoints))
+        .route("/api/warp/generate-config", post(warp_api::generate_config))
+        .route("/api/warp/tunnel/status", get(warp_api::tunnel_status))
+        .route("/api/warp/tunnel/start", post(warp_api::tunnel_start))
+        .route("/api/warp/tunnel/stop", post(warp_api::tunnel_stop))
+        .route("/api/warp/tunnel/install-core", post(warp_api::install_core))
+        .route("/api/system/running-apps", get(system_api::running_apps))
+        .route("/api/system/installed-games", get(system_api::installed_games))
+        .route("/api/system/game-regions", get(system_api::game_regions))
         .with_state(app)
         // Оболочка грузит интерфейс из file:// (Electron) или :5173 (Vite):
         // без CORS-ответов fetch из этих источников блокируется.

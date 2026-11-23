@@ -1,4 +1,5 @@
 import { PresetInfo } from "../../api";
+import type { CustomService } from "./customServices";
 
 export const GROUP_ORDER = [
   "Все сайты",
@@ -100,7 +101,7 @@ const TARGET_DESCRIPTIONS: Record<string, string> = {
 };
 
 const TARGET_PROBES: Record<string, string> = {
-  YouTube: "googlevideo.com",
+  YouTube: "www.youtube.com",
   Twitch: "www.twitch.tv",
   Instagram: "www.instagram.com",
   Facebook: "www.facebook.com",
@@ -134,6 +135,122 @@ const TARGET_PROBES: Record<string, string> = {
   Fandom: "www.fandom.com",
 };
 
+export const TARGET_WARP_DOMAINS: Record<string, string[]> = {
+  YouTube: ["youtube.com", "googlevideo.com", "ytimg.com", "ggpht.com", "youtu.be", "youtube-nocookie.com"],
+  Discord: ["discord.com", "discordapp.com", "discord.gg", "discord.media", "discordapp.net", "discordcdn.com"],
+  Telegram: ["telegram.org", "t.me", "web.telegram.org", "tdesktop.com", "tg.dev", "telesco.pe"],
+  WhatsApp: ["whatsapp.com", "web.whatsapp.com", "whatsapp.net", "wa.me"],
+  Instagram: ["instagram.com", "cdninstagram.com"],
+  Facebook: ["facebook.com", "fbcdn.net", "fb.com"],
+  "Twitter/X": ["x.com", "twitter.com", "twimg.com", "t.co"],
+  LinkedIn: ["linkedin.com", "licdn.com"],
+  ChatGPT: ["chatgpt.com", "openai.com", "oaistatic.com", "oaiusercontent.com"],
+  Gemini: [
+    "gemini.google.com",
+    "generativelanguage.googleapis.com",
+    "aistudio.google.com",
+    "geller-pa.googleapis.com",
+    "alkalimakersuite-pa.clients6.google.com",
+  ],
+  Anthropic: ["claude.ai", "anthropic.com"],
+  Perplexity: ["perplexity.ai"],
+  DeepSeek: ["deepseek.com"],
+  Notion: ["notion.so", "notion.site", "notion-static.com"],
+  Spotify: ["spotify.com", "scdn.co", "spotifycdn.com"],
+  Netflix: ["netflix.com", "nflxvideo.net", "nflximg.net"],
+  SoundCloud: ["soundcloud.com", "sndcdn.com"],
+  TikTok: ["tiktok.com", "tiktokv.com", "tiktokcdn.com"],
+  Twitch: ["twitch.tv", "jtvnw.net", "ttvnw.net"],
+  GitHub: ["github.com", "githubusercontent.com", "githubassets.com"],
+  "Торренты": ["rutracker.org", "rutor.info", "rutor.is", "nnmclub.to"],
+  Patreon: ["patreon.com", "patreonusercontent.com"],
+  Roblox: ["roblox.com", "rbxcdn.com"],
+  Steam: ["steampowered.com", "steamcommunity.com", "steamstatic.com"],
+  "Epic Games": ["epicgames.com", "unrealengine.com"],
+  "Riot/Valorant": [
+    "riotgames.com",
+    "www.riotgames.com",
+    "riotcdn.net",
+    "valorant.com",
+    "playvalorant.com",
+    "leagueoflegends.com",
+  ],
+  Ubisoft: ["ubisoft.com", "ubi.com"],
+  "itch.io": ["itch.io", "itch.zone"],
+  "Microsoft Store": ["microsoft.com", "apps.microsoft.com", "live.com"],
+  Google: ["google.com", "www.google.com"],
+  "Google бэкенд": ["googleapis.com", "gstatic.com", "googleusercontent.com"],
+  Cloudflare: ["cloudflare.com", "cdnjs.cloudflare.com"],
+  Amazon: ["amazon.com", "media-amazon.com"],
+  Apple: ["apple.com", "icloud.com"],
+  Speedtest: ["speedtest.net", "ooklaserver.net"],
+  Obsidian: ["obsidian.md"],
+  Fandom: ["fandom.com"],
+  Vencord: ["vencord.dev"],
+};
+
+function cleanWarpDomain(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, "")
+    .replace(/\/.*$/, "")
+    .replace(/^\*\./, "");
+}
+
+export function getWarpDomainsForTargets(
+  targets: string[],
+  customServices: CustomService[] = [],
+): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+
+  const pushDomain = (raw: string) => {
+    const clean = cleanWarpDomain(raw);
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      out.push(clean);
+    }
+  };
+
+  for (const target of targets) {
+    const tLower = target.trim().toLowerCase();
+    let matched = false;
+
+    const directList =
+      TARGET_WARP_DOMAINS[target] ||
+      Object.entries(TARGET_WARP_DOMAINS).find(([k]) => k.toLowerCase() === tLower)?.[1];
+    if (directList && directList.length > 0) {
+      matched = true;
+      for (const d of directList) pushDomain(d);
+    }
+
+    const customMatch = customServices.find((svc) => svc.name.trim().toLowerCase() === tLower);
+    if (customMatch) {
+      const probe = (customMatch as CustomService & { probe?: string }).probe;
+      if (customMatch.domains && customMatch.domains.length > 0) {
+        matched = true;
+        for (const d of customMatch.domains) pushDomain(d);
+      }
+      if (probe) {
+        matched = true;
+        pushDomain(probe);
+      }
+    }
+
+    if (!matched) {
+      const probe =
+        TARGET_PROBES[target] ||
+        Object.entries(TARGET_PROBES).find(([k]) => k.toLowerCase() === tLower)?.[1];
+      if (probe) {
+        pushDomain(probe.replace(/^www\./i, ""));
+      }
+    }
+  }
+
+  return out;
+}
+
 const EXTRA_DOMAIN_TARGETS: Record<string, string> = {
   "googlevideo.com": "YouTube",
   "youtu.be": "YouTube",
@@ -147,6 +264,108 @@ const EXTRA_DOMAIN_TARGETS: Record<string, string> = {
 };
 
 const PROFILE_MODE_KEY = "pp.mode";
+const EXCLUDE_GAMES_KEY = "pp.exclude_games";
+
+export const GAME_TARGETS = new Set<string>([
+  "Steam",
+  "Roblox",
+  "Epic Games",
+  "Riot/Valorant",
+  "Ubisoft",
+  "itch.io",
+  "Microsoft Store",
+]);
+
+export function isGameTarget(target: string): boolean {
+  if (GAME_TARGETS.has(target)) return true;
+  const normalized = target.trim().toLowerCase();
+  for (const game of GAME_TARGETS) {
+    if (game.toLowerCase() === normalized) return true;
+  }
+  return false;
+}
+
+export function readExcludeGames(): boolean {
+  try {
+    return localStorage.getItem(EXCLUDE_GAMES_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function saveExcludeGames(value: boolean): void {
+  try {
+    localStorage.setItem(EXCLUDE_GAMES_KEY, value ? "1" : "0");
+  } catch {
+    return;
+  }
+}
+
+export interface ExcludedApp {
+  name: string;
+  title?: string;
+  is_game?: boolean;
+}
+
+const EXCLUDED_TARGETS_KEY = "pp.excluded_targets";
+const EXCLUDED_APPS_KEY = "pp.excluded_apps";
+
+export function loadExcludedTargets(): string[] {
+  try {
+    const raw = localStorage.getItem(EXCLUDED_TARGETS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter((item): item is string => typeof item === "string")
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveExcludedTargets(targets: string[]): void {
+  try {
+    localStorage.setItem(EXCLUDED_TARGETS_KEY, JSON.stringify(targets));
+  } catch {
+    return;
+  }
+}
+
+export function loadExcludedApps(): ExcludedApp[] {
+  try {
+    const raw = localStorage.getItem(EXCLUDED_APPS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is ExcludedApp =>
+        Boolean(item && typeof item === "object" && typeof (item as ExcludedApp).name === "string"),
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function saveExcludedApps(apps: ExcludedApp[]): void {
+  try {
+    localStorage.setItem(EXCLUDED_APPS_KEY, JSON.stringify(apps));
+  } catch {
+    return;
+  }
+}
+
+export function mapExeToCatalogTarget(exeName: string): string | null {
+  const lower = exeName.trim().toLowerCase();
+  if (!lower) return null;
+  if (lower === "steam.exe" || lower.startsWith("steam")) return "Steam";
+  if (lower.startsWith("roblox")) return "Roblox";
+  if (lower === "epicgameslauncher.exe" || lower.startsWith("epicgames")) return "Epic Games";
+  if (lower.startsWith("riotclient") || lower.startsWith("valorant")) return "Riot/Valorant";
+  if (lower === "upc.exe" || lower.startsWith("ubisoft")) return "Ubisoft";
+  if (lower.startsWith("discord")) return "Discord";
+  if (lower.startsWith("telegram")) return "Telegram";
+  return null;
+}
 
 export type ProfileMode = "auto" | "profiles";
 

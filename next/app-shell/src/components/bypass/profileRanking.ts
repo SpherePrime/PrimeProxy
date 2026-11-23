@@ -1,5 +1,5 @@
 import { PresetInfo, SiteCheckResult } from "../../api";
-import { isUniversal, targetProbe } from "./presetCatalog";
+import { isGameTarget, targetProbe } from "./presetCatalog";
 
 export interface ProfileScore {
   name: string;
@@ -16,6 +16,33 @@ export interface ProfileScore {
 
 const TOP_LIMIT = 5;
 
+const BROAD_GAME_PRESET_PATTERNS = [
+  "(game filter)",
+  "all tcp & udp",
+  "universal",
+  "(circular)",
+  "preset.x",
+  "gaming",
+  "dead by daylight",
+  "fake close",
+  "protocol mask",
+  "slow disorder",
+  "slow split",
+  "special for loop-uh",
+  "testerskiy",
+  "tls records",
+  "мстители",
+] as const;
+
+/**
+ * Определяет пресеты с широкими игровыми/UDP-фильтрами (--wf-udp-out=443-65535, 1024-65535 и т.п.),
+ * которые могут затрагивать игровой трафик и античиты.
+ */
+export function isBroadGamePreset(presetName: string): boolean {
+  const lower = presetName.toLowerCase();
+  return BROAD_GAME_PRESET_PATTERNS.some((pattern) => lower.includes(pattern));
+}
+
 // Специализация пресетов под категории приложений:
 // возвращает базовую оценку задержки (мс), бонус приоритета и текстовый тег (без эмодзи).
 function evaluatePresetSuitability(
@@ -26,15 +53,17 @@ function evaluatePresetSuitability(
   const targetLower = target.toLowerCase();
 
   // 1. ИГРОВЫЕ СЕРВИСЫ: критичен ультранизкий пинг и корректная работа UDP
-  const isGame = [
-    "steam",
-    "roblox",
-    "epic games",
-    "riot/valorant",
-    "ubisoft",
-    "itch.io",
-    "microsoft store",
-  ].some((g) => targetLower.includes(g));
+  const isGame =
+    isGameTarget(target) ||
+    [
+      "steam",
+      "roblox",
+      "epic games",
+      "riot/valorant",
+      "ubisoft",
+      "itch.io",
+      "microsoft store",
+    ].some((g) => targetLower.includes(g));
 
   if (isGame) {
     if (name.includes("epicgames") || (name.includes("epic") && !name.includes("dead by daylight"))) {
@@ -89,7 +118,7 @@ function evaluatePresetSuitability(
     if (name === "universal v5" || (name.includes("universal") && name.includes("v5"))) {
       return { baseLatency: 34, bonus: -6, tag: "Универсальный" };
     }
-    if (name.includes("fake_tls_auto") || name.includes("faketls")) {
+    if (name.includes("fake_tls_auto") || name.includes("faketls") || name.includes("fake tls auto")) {
       return { baseLatency: 38, bonus: -4, tag: "Fake TLS Auto" };
     }
     return { baseLatency: 50, bonus: 0, tag: "Стандартный" };
@@ -103,7 +132,7 @@ function evaluatePresetSuitability(
     if (name === "universal v5" || (name.includes("universal") && name.includes("v5"))) {
       return { baseLatency: 34, bonus: -6, tag: "Универсальный" };
     }
-    if (name.includes("fake_tls_auto") || name.includes("faketls")) {
+    if (name.includes("fake_tls_auto") || name.includes("faketls") || name.includes("fake tls auto")) {
       return { baseLatency: 40, bonus: -4, tag: "Fake TLS Auto" };
     }
     return { baseLatency: 55, bonus: 0, tag: "Стандартный" };
@@ -117,7 +146,7 @@ function evaluatePresetSuitability(
     if (name.includes("multisplit_sni") || name.includes("hostfakesplit")) {
       return { baseLatency: 40, bonus: -4, tag: "Оптимальный RTT" };
     }
-    if (name.includes("fake_tls_auto")) {
+    if (name.includes("fake_tls_auto") || name.includes("fake tls auto")) {
       return { baseLatency: 48, bonus: -2, tag: "Стабильный" };
     }
     if (name.includes("v3") || name.includes("v2") || name.includes("v1")) {
@@ -138,7 +167,7 @@ function evaluatePresetSuitability(
     if (name.includes("multisplit") || name.includes("hostfakesplit")) {
       return { baseLatency: 38, bonus: -6, tag: "Быстрый API" };
     }
-    if (name.includes("fake_tls") || name.includes("faketls")) {
+    if (name.includes("fake_tls") || name.includes("faketls") || name.includes("fake tls")) {
       return { baseLatency: 46, bonus: -3, tag: "Стабильный" };
     }
     return { baseLatency: 55, bonus: 0, tag: "Стандартный" };
@@ -155,7 +184,7 @@ function evaluatePresetSuitability(
     if ((name.includes("universal") && name.includes("v5")) || name === "universal v5") {
       return { baseLatency: 35, bonus: -5, tag: "Универсальный" };
     }
-    if (name.includes("fake_tls_auto") || name.includes("faketls")) {
+    if (name.includes("fake_tls_auto") || name.includes("faketls") || name.includes("fake tls auto")) {
       return { baseLatency: 42, bonus: -3, tag: "Стабильный Fake TLS" };
     }
     return { baseLatency: 50, bonus: 0, tag: "Стандартный" };
@@ -178,20 +207,26 @@ function evaluatePresetSuitability(
     if (name.includes("circular")) {
       return { baseLatency: 42, bonus: -3, tag: "Адаптивный circular" };
     }
-    if (name.includes("fake_tls_auto_11") || name.includes("fake_tls_auto")) {
+    if (name.includes("fake_tls_auto_11") || name.includes("fake_tls_auto") || name.includes("fake tls auto")) {
       return { baseLatency: 44, bonus: -2, tag: "Fake TLS Auto" };
     }
     return { baseLatency: 55, bonus: 0, tag: "Базовый" };
   }
 
+  if (name === "default multisplit_sni" || name.includes("multisplit_sni")) {
+    return { baseLatency: 36, bonus: -6, tag: "TLS Multisplit SNI" };
+  }
+  if (name.includes("fake tls auto") || name.includes("fake_tls_auto")) {
+    return { baseLatency: 42, bonus: -4, tag: "Fake TLS Auto" };
+  }
+  if (name.startsWith("general alt")) {
+    return { baseLatency: 46, bonus: -2, tag: "General ALT" };
+  }
   if (name.includes("universal") || name.includes("v5")) {
     return { baseLatency: 50, bonus: -4, tag: "Универсальный" };
   }
-  if (name.includes("game filter")) {
-    return { baseLatency: 40, bonus: -2, tag: "Фильтр трафика" };
-  }
   if (name.includes("default") || name.includes("general")) {
-    return { baseLatency: 55, bonus: 0, tag: "Базовый" };
+    return { baseLatency: 52, bonus: 0, tag: "Базовый" };
   }
 
   return { baseLatency: 70, bonus: 0, tag: "Запасной" };
@@ -245,11 +280,39 @@ export function saveStoredTop5(target: string, top5: ProfileScore[]): void {
  * Строит или возвращает сохранённый Топ-5 профилей для конкретного приложения.
  * Профили строго ранжируются по реальной задержке (меньше задержка -> выше ранг).
  */
-export function getTop5Profiles(target: string, availablePresets: PresetInfo[]): ProfileScore[] {
-  if (availablePresets.length === 0) return [];
+function isSafeNonGamePreset(preset: PresetInfo): boolean {
+  if (isBroadGamePreset(preset.name)) return false;
+  if (preset.targets && preset.targets.length > 0 && preset.targets.every((t) => isGameTarget(t))) {
+    return false;
+  }
+  return true;
+}
+
+export function getTop5Profiles(
+  target: string,
+  availablePresets: PresetInfo[],
+  excludeGames = true,
+  fallbackPresets: PresetInfo[] = [],
+): ProfileScore[] {
+  if (availablePresets.length === 0 && fallbackPresets.length === 0) return [];
+
+  const shouldExcludeBroad = excludeGames && !isGameTarget(target);
+  const safePresets = shouldExcludeBroad
+    ? availablePresets.filter((p) => !isBroadGamePreset(p.name))
+    : availablePresets;
+  const fallbackSafe = shouldExcludeBroad
+    ? fallbackPresets.filter(isSafeNonGamePreset)
+    : [];
+  const hasSafePool = shouldExcludeBroad && (safePresets.length > 0 || fallbackSafe.length > 0);
+  const effectivePresets =
+    safePresets.length > 0
+      ? safePresets
+      : fallbackSafe.length > 0
+        ? fallbackSafe
+        : availablePresets;
 
   const stored = loadStoredTop5(target);
-  const availableNames = new Set(availablePresets.map((p) => p.name));
+  const effectiveNames = new Set(effectivePresets.map((p) => p.name));
 
   let savedDefault = "";
   try {
@@ -257,10 +320,21 @@ export function getTop5Profiles(target: string, availablePresets: PresetInfo[]):
   } catch {
     savedDefault = "";
   }
+  if (
+    (hasSafePool && savedDefault && isBroadGamePreset(savedDefault)) ||
+    (savedDefault && !effectiveNames.has(savedDefault))
+  ) {
+    savedDefault = "";
+  }
 
-  if (stored && stored.length > 0) {
-    const valid = stored.filter((item) => availableNames.has(item.name));
-    if (valid.length >= Math.min(TOP_LIMIT, availablePresets.length)) {
+  const hasBroadInStored =
+    hasSafePool &&
+    stored !== null &&
+    stored.some((item) => isBroadGamePreset(item.name));
+
+  if (stored && stored.length > 0 && !hasBroadInStored) {
+    const valid = stored.filter((item) => effectiveNames.has(item.name));
+    if (valid.length >= Math.min(TOP_LIMIT, effectivePresets.length)) {
       // Всегда сортируем по качеству/задержке
       valid.sort((a, b) => a.score - b.score);
       const currentDefault = savedDefault || valid[0]?.name;
@@ -283,7 +357,7 @@ export function getTop5Profiles(target: string, availablePresets: PresetInfo[]):
     status: "ok" | "slow" | "failed";
   }> = [];
 
-  for (const preset of availablePresets) {
+  for (const preset of effectivePresets) {
     const evalResult = evaluatePresetSuitability(target, preset);
     candidates.push({
       preset,
@@ -337,6 +411,17 @@ export function getTop5Profiles(target: string, availablePresets: PresetInfo[]):
     topList[0].isDefault = true;
   }
 
+  if (!savedDefault && topList[0]) {
+    try {
+      const rawDef = localStorage.getItem(`pp.def.${target}`);
+      if (rawDef && ((hasSafePool && isBroadGamePreset(rawDef)) || !effectiveNames.has(rawDef))) {
+        localStorage.setItem(`pp.def.${target}`, topList[0].name);
+      }
+    } catch {
+      // ignore
+    }
+  }
+
   saveStoredTop5(target, topList);
   return topList;
 }
@@ -344,11 +429,147 @@ export function getTop5Profiles(target: string, availablePresets: PresetInfo[]):
 /**
  * Возвращает имя наилучшего профиля (№1) для приложения.
  */
-export function getBestProfileForTarget(target: string, presets: PresetInfo[]): string {
-  const top5 = getTop5Profiles(target, presets);
+export function getBestProfileForTarget(
+  target: string,
+  presets: PresetInfo[],
+  excludeGames = true,
+  fallbackPresets: PresetInfo[] = [],
+): string {
+  const top5 = getTop5Profiles(target, presets, excludeGames, fallbackPresets);
   const defaultItem = top5.find((p) => p.isDefault);
   if (defaultItem) return defaultItem.name;
-  return top5[0]?.name || presets[0]?.name || "";
+  if (excludeGames && !isGameTarget(target)) {
+    const safe =
+      presets.find((p) => !isBroadGamePreset(p.name)) ||
+      fallbackPresets.find(isSafeNonGamePreset);
+    if (safe) return safe.name;
+  }
+  return top5[0]?.name || presets[0]?.name || fallbackPresets[0]?.name || "";
+}
+
+/**
+ * Возвращает полный упорядоченный список пресетов-кандидатов для цели:
+ * сначала Топ-5 по рейтингу, затем все остальные уникальные пресеты из пула
+ * (с учётом avoidGamePorts для неигровых целей), чтобы автоподбор мог
+ * последовательно перебрать все доступные стратегии.
+ */
+export function getOrderedPresetCandidates(
+  target: string,
+  groupPresets: PresetInfo[],
+  avoidGamePorts = true,
+  safeCatalogPresets: PresetInfo[] = [],
+): string[] {
+  const top5 = getTop5Profiles(target, groupPresets, avoidGamePorts, safeCatalogPresets);
+  const isGame = isGameTarget(target);
+  const shouldExcludeBroad = avoidGamePorts && !isGame;
+
+  if (shouldExcludeBroad) {
+    const safeGroup = groupPresets.filter(isSafeNonGamePreset);
+    const pool =
+      safeGroup.length > 0
+        ? safeGroup
+        : safeCatalogPresets.filter(isSafeNonGamePreset).length > 0
+          ? safeCatalogPresets.filter(isSafeNonGamePreset)
+          : groupPresets;
+    const seen = new Set<string>();
+    const ordered: string[] = [];
+    for (const item of top5) {
+      if (item.name && !seen.has(item.name)) {
+        seen.add(item.name);
+        ordered.push(item.name);
+      }
+    }
+    for (const preset of pool) {
+      if (preset.name && !seen.has(preset.name)) {
+        seen.add(preset.name);
+        ordered.push(preset.name);
+      }
+    }
+    return ordered;
+  }
+
+  if (isGame) {
+    const pool = groupPresets.length > 0 ? groupPresets : safeCatalogPresets;
+    const seen = new Set<string>();
+    const ordered: string[] = [];
+    for (const item of top5) {
+      if (item.name && !seen.has(item.name)) {
+        seen.add(item.name);
+        ordered.push(item.name);
+      }
+    }
+    for (const preset of pool) {
+      if (preset.name && !seen.has(preset.name)) {
+        seen.add(preset.name);
+        ordered.push(preset.name);
+      }
+    }
+    return ordered;
+  }
+
+  // Неигровая цель при avoidGamePorts === false:
+  // 1) Сначала чистые (или уже проверенные ok) пресеты из top5 и groupPresets.
+  // 2) Если у цели мало пресетов (<= 6, например LinkedIn/Gemini/Notion, которые покрыты
+  //    только Universal V5 / прямыми профилями), включаем прямые пресеты группы (включая Universal V5)
+  //    ДО общего fallback-пула safeCatalogPresets, чтобы они тестировались в первых раундах!
+  // 3) Иначе широкие UDP-пресеты остаются в хвосте после чистых пресетов.
+  let explicitDefault = "";
+  try {
+    explicitDefault = localStorage.getItem(`pp.def.${target}`) || "";
+  } catch {
+    explicitDefault = "";
+  }
+
+  const fewGroupPresets = groupPresets.length > 0 && groupPresets.length <= 6;
+  const seen = new Set<string>();
+  const cleanFirst: string[] = [];
+  const groupDirectBroad: string[] = [];
+  const broadFallback: string[] = [];
+
+  for (const item of top5) {
+    if (!item.name || seen.has(item.name)) continue;
+    seen.add(item.name);
+    const isBroad = isBroadGamePreset(item.name);
+    const explicitlyTrustedBroad =
+      isBroad &&
+      ((Boolean(item.lastTested) && item.status === "ok") ||
+        (explicitDefault === item.name && Boolean(item.lastTested)));
+    const isUniversalPreset = item.name.toLowerCase().includes("universal");
+    if (!isBroad || explicitlyTrustedBroad || (fewGroupPresets && isUniversalPreset)) {
+      cleanFirst.push(item.name);
+    } else if (fewGroupPresets && groupPresets.some((p) => p.name === item.name)) {
+      groupDirectBroad.push(item.name);
+    } else {
+      broadFallback.push(item.name);
+    }
+  }
+
+  for (const preset of groupPresets) {
+    if (!preset.name || seen.has(preset.name)) continue;
+    seen.add(preset.name);
+    const isBroad = isBroadGamePreset(preset.name);
+    const isUniversalPreset = preset.name.toLowerCase().includes("universal");
+    if (!isBroad || (fewGroupPresets && isUniversalPreset)) {
+      cleanFirst.push(preset.name);
+    } else if (fewGroupPresets) {
+      groupDirectBroad.push(preset.name);
+    } else {
+      broadFallback.push(preset.name);
+    }
+  }
+
+  const genericSafe: string[] = [];
+  for (const preset of safeCatalogPresets) {
+    if (!preset.name || seen.has(preset.name)) continue;
+    if (!isBroadGamePreset(preset.name)) {
+      seen.add(preset.name);
+      genericSafe.push(preset.name);
+    }
+  }
+
+  return fewGroupPresets
+    ? [...cleanFirst, ...groupDirectBroad, ...genericSafe, ...broadFallback]
+    : [...cleanFirst, ...genericSafe, ...groupDirectBroad, ...broadFallback];
 }
 
 /**
@@ -358,8 +579,10 @@ export function setActiveProfileInTop5(
   target: string,
   presetName: string,
   presets: PresetInfo[],
+  excludeGames = true,
+  fallbackPresets: PresetInfo[] = [],
 ): ProfileScore[] {
-  const current = getTop5Profiles(target, presets);
+  const current = getTop5Profiles(target, presets, excludeGames, fallbackPresets);
   const updated = current.map((p) => ({
     ...p,
     isDefault: p.name === presetName,
@@ -389,8 +612,10 @@ export function reportProfileFailure(
   target: string,
   failedPresetName: string,
   availablePresets: PresetInfo[],
+  excludeGames = true,
+  fallbackPresets: PresetInfo[] = [],
 ): FailoverResult | null {
-  const currentTop5 = getTop5Profiles(target, availablePresets);
+  const currentTop5 = getTop5Profiles(target, availablePresets, excludeGames, fallbackPresets);
   if (currentTop5.length <= 1) return null;
 
   const failedItem = currentTop5.find((p) => p.name === failedPresetName);
@@ -441,8 +666,10 @@ export function applyMeasuredLatency(
   realLatencyMs: number,
   status: "ok" | "slow" | "failed",
   availablePresets: PresetInfo[],
+  excludeGames = true,
+  fallbackPresets: PresetInfo[] = [],
 ): ProfileScore[] {
-  const currentTop5 = getTop5Profiles(target, availablePresets);
+  const currentTop5 = getTop5Profiles(target, availablePresets, excludeGames, fallbackPresets);
   const found = currentTop5.find((p) => p.name === presetName);
 
   if (found) {
@@ -486,12 +713,64 @@ export function applyMeasuredLatency(
 }
 
 /**
+ * Записывает реальный замер задержки (мс) и статус профиля из живого бенчмарка,
+ * сохраняя результат в localStorage поверх статических оценок.
+ */
+export function recordMeasuredProfileLatency(
+  target: string,
+  presetName: string,
+  latencyMs: number,
+  failed: boolean | "ok" | "slow" | "failed",
+  availablePresets: PresetInfo[] = [],
+  excludeGames = true,
+  fallbackPresets: PresetInfo[] = [],
+): ProfileScore[] {
+  const status: "ok" | "slow" | "failed" =
+    typeof failed === "boolean"
+      ? failed
+        ? "failed"
+        : latencyMs > 2000
+          ? "slow"
+          : "ok"
+      : failed;
+
+  let seedPresets = availablePresets;
+  if (seedPresets.length === 0) {
+    const stored = loadStoredTop5(target) || [];
+    const seen = new Set<string>();
+    const combined: PresetInfo[] = [];
+    for (const item of stored) {
+      if (!seen.has(item.name)) {
+        seen.add(item.name);
+        combined.push({ name: item.name, description: "" });
+      }
+    }
+    if (!seen.has(presetName)) {
+      combined.push({ name: presetName, description: "" });
+    }
+    seedPresets = combined;
+  }
+
+  return applyMeasuredLatency(
+    target,
+    presetName,
+    latencyMs,
+    status,
+    seedPresets,
+    excludeGames,
+    fallbackPresets,
+  );
+}
+
+/**
  * Пакетное обновление Топ-5 для всех приложений по результатам проверки сайтов.
  */
 export function updateAllRankingsFromCheckResults(
   results: SiteCheckResult[],
   targets: string[],
   presets: PresetInfo[],
+  excludeGames = true,
+  fallbackPresets: PresetInfo[] = [],
 ): Record<string, ProfileScore[]> {
   const result: Record<string, ProfileScore[]> = {};
   const resultMap = new Map<string, SiteCheckResult>();
@@ -500,19 +779,23 @@ export function updateAllRankingsFromCheckResults(
   }
 
   for (const target of targets) {
+    const pool =
+      excludeGames && !isGameTarget(target)
+        ? presets.filter(isSafeNonGamePreset)
+        : presets;
     const probeDomain = targetProbe(target);
     const check = resultMap.get(probeDomain.toLowerCase());
-    if (check && check.ms !== null) {
-      const top5 = getTop5Profiles(target, presets);
+    if (check && typeof check.ms === "number") {
+      const top5 = getTop5Profiles(target, pool, excludeGames, fallbackPresets);
       const active = top5.find((p) => p.isDefault) || top5[0];
       if (active) {
-        const status = check.ok ? "ok" : "failed";
-        result[target] = applyMeasuredLatency(target, active.name, check.ms, status, presets);
+        const status = check.status === "ok" ? "ok" : check.status === "slow" ? "slow" : "failed";
+        result[target] = applyMeasuredLatency(target, active.name, check.ms, status, pool, excludeGames, fallbackPresets);
       } else {
         result[target] = top5;
       }
     } else {
-      result[target] = getTop5Profiles(target, presets);
+      result[target] = getTop5Profiles(target, pool, excludeGames, fallbackPresets);
     }
   }
 

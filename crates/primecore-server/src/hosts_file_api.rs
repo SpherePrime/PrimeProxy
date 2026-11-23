@@ -8,11 +8,13 @@
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::Json;
+#[cfg(not(windows))]
 use base64::Engine;
 use primecore_hosts::{self, Rows};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+#[cfg(not(windows))]
 use primecore_privilege::client;
 
 use crate::ws_api::WsState;
@@ -122,12 +124,77 @@ pub async fn apply(
         .map(|(domain, ip)| json!([domain, ip]))
         .collect();
 
-    // Привилегированная запись через privd (root): бэкап создаёт демон.
     let content = final_lines.into_iter().collect::<String>();
+    write_hosts_content(&state, &path, &content)?;
+    Ok(Json(json!({
+        "ok": true,
+        "path": path,
+        "managed_rows": new_rows,
+        "dropped": dropped,
+        "blocked_count": new_rows.len(),
+    })))
+}
+
+#[cfg(windows)]
+fn write_hosts_content(
+    _state: &WsState,
+    path: &str,
+    content: &str,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static SEQUENCE: AtomicUsize = AtomicUsize::new(0);
+
+    let target = std::path::Path::new(path);
+    if target.exists() {
+        let backup = std::path::PathBuf::from(format!("{path}.primebak"));
+        if !backup.exists() {
+            std::fs::copy(target, &backup)
+                .map_err(|error| map_windows_write_error(&error, "бэкап hosts не создан"))?;
+        }
+    }
+    if let Some(parent) = target.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| map_windows_write_error(&error, "каталог hosts не создан"))?;
+    }
+    let file_name = target
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or("hosts");
+    let seq = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let temp = target.with_file_name(format!("{file_name}.{}.{seq}.tmp", std::process::id()));
+    match std::fs::write(&temp, content.as_bytes()) {
+        Ok(()) => {
+            if let Err(rename_error) = std::fs::rename(&temp, target) {
+                let _ = std::fs::remove_file(&temp);
+                if rename_error.kind() == std::io::ErrorKind::PermissionDenied {
+                    return Err(forbidden_hosts());
+                }
+                // На Windows файл hosts бывает открыт системным кэшем/антивирусом —
+                // если переименование не прошло, перезаписываем напрямую на месте.
+                std::fs::write(target, content.as_bytes())
+                    .map_err(|error| map_windows_write_error(&error, "файл hosts не записан"))?;
+            }
+        }
+        Err(error) => {
+            let _ = std::fs::remove_file(&temp);
+            return Err(map_windows_write_error(&error, "файл hosts не записан"));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn write_hosts_content(
+    state: &WsState,
+    path: &str,
+    content: &str,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    // Привилегированная запись через privd (root): бэкап создаёт демон.
     let encoded = base64::engine::general_purpose::STANDARD.encode(content.as_bytes());
     let request_line = format!(
         "{{\"op\":\"file_write\",\"path\":{},\"content_b64\":\"{encoded}\"}}",
-        json_string(&path),
+        json_string(path),
     );
     let reply = client::request(state.sock_path(), &request_line).map_err(no_privileges)?;
     let reply: Value = serde_json::from_str(&reply)
@@ -138,21 +205,36 @@ pub async fn apply(
             Json(json!({"error": reply["error"].as_str().unwrap_or("запись не удалась")})),
         ));
     }
-    Ok(Json(json!({
-        "ok": true,
-        "path": path,
-        "managed_rows": new_rows,
-        "dropped": dropped,
-        "blocked_count": new_rows.len(),
-    })))
+    Ok(())
+}
+
+#[cfg(windows)]
+fn forbidden_hosts() -> (StatusCode, Json<Value>) {
+    (
+        StatusCode::FORBIDDEN,
+        Json(json!({
+            "error": "нет прав для записи в hosts — перезапустите приложение от имени администратора"
+        })),
+    )
+}
+
+#[cfg(windows)]
+fn map_windows_write_error(error: &std::io::Error, prefix: &str) -> (StatusCode, Json<Value>) {
+    if error.kind() == std::io::ErrorKind::PermissionDenied {
+        forbidden_hosts()
+    } else {
+        internal(format!("{prefix}: {error}"))
+    }
 }
 
 /// Строка как JSON-строка (кавычки и экранирование).
+#[cfg(not(windows))]
 fn json_string(value: &str) -> String {
     Value::String(value.to_string()).to_string()
 }
 
 /// 409 «нет прав» из ошибки сокета privd.
+#[cfg(not(windows))]
 fn no_privileges(error: String) -> (StatusCode, Json<Value>) {
     (
         StatusCode::CONFLICT,
@@ -205,5 +287,44 @@ mod tests {
         let answer = read_hosts("/nonexistent/hosts-test-path");
         assert!(answer["error"].is_string());
         assert_eq!(answer["blocked_count"], json!(0));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_write_creates_backup_once_and_maps_permission_denied() {
+        let dir = std::env::temp_dir().join(format!("primecore-hosts-win-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("tmpdir создан");
+        let hosts = dir.join("hosts");
+        let backup = dir.join("hosts.primebak");
+        std::fs::write(&hosts, "127.0.0.1 localhost\n").expect("исходный hosts");
+
+        let state = WsState::production();
+        let path_str = hosts.to_string_lossy().into_owned();
+        write_hosts_content(&state, &path_str, "127.0.0.1 localhost\n127.0.0.2 a.test\n")
+            .expect("первая запись");
+        assert_eq!(
+            std::fs::read_to_string(&backup).expect("бэкап создан"),
+            "127.0.0.1 localhost\n"
+        );
+
+        // Повторная запись не затирает исходный .primebak.
+        write_hosts_content(&state, &path_str, "127.0.0.1 localhost\n127.0.0.2 b.test\n")
+            .expect("вторая запись");
+        assert_eq!(
+            std::fs::read_to_string(&backup).expect("бэкап сохранён"),
+            "127.0.0.1 localhost\n"
+        );
+        assert!(std::fs::read_to_string(&hosts)
+            .expect("hosts обновлён")
+            .contains("b.test"));
+
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        let (status, payload) = map_windows_write_error(&denied, "ошибка");
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert!(payload["error"]
+            .as_str()
+            .is_some_and(|msg| msg.contains("администратора")));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

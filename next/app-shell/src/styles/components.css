@@ -1302,6 +1302,29 @@
   }
 }
 
+@media (max-width: 540px) {
+  .panel__head {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 12px;
+  }
+
+  .panel__meta {
+    justify-content: flex-start;
+  }
+
+  .segmented {
+    max-width: 100%;
+    overflow-x: auto;
+    flex-wrap: wrap;
+  }
+
+  .segmented__item {
+    padding: 0 11px;
+    font-size: 12.5px;
+  }
+}
+
 .toolbar {
   display: flex;
   align-items: center;
@@ -1363,7 +1386,7 @@
 
 .tiles {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(250px, 100%), 1fr));
   gap: 10px;
 }
 

@@ -10,6 +10,8 @@ const { spawn, execFile, execFileSync } = require("child_process");
 const path = require("path");
 const fs = require("fs");
 const { installerMode, openInstallerWindow } = require("./installer.cjs");
+const { createWarpController } = require("./warp.cjs");
+const net = require("net");
 
 function run(file, args, env = {}) {
   return new Promise((resolve, reject) => {
@@ -80,7 +82,9 @@ function sidecarPath() {
 // ничего не ломает — проверка, DNS и Telegram работают и без прав.
 
 const HIGH_INTEGRITY_SID = "S-1-16-12288";
-const SYSTEM32 = path.join(process.env.SystemRoot || "C:\\Windows", "System32");
+const WINDOWS_DIR = process.env.SystemRoot || "C:\\Windows";
+const SYSTEM32 = path.join(WINDOWS_DIR, "System32");
+const EXPLORER = path.join(WINDOWS_DIR, "explorer.exe");
 const WHOAMI = path.join(SYSTEM32, "whoami.exe");
 const POWERSHELL = path.join(SYSTEM32, "WindowsPowerShell", "v1.0", "powershell.exe");
 
@@ -199,11 +203,54 @@ ipcMain.handle("files:pick", async (event, options = {}) => {
   return result.canceled ? null : result.filePaths[0] || null;
 });
 
+function launchViaExplorer(url) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(EXPLORER, [url], {
+      detached: true,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    child.once("error", reject);
+    child.unref();
+    setImmediate(resolve);
+  });
+}
+
+async function openExternalUri(targetUrl) {
+  const url = String(targetUrl || "").trim();
+  if (!url) return;
+  const isTelegramUri = url.startsWith("tg://");
+  if (process.platform === "win32" && isTelegramUri && isElevated()) {
+    try {
+      await launchViaExplorer(url);
+      return;
+    } catch (_) {
+      // Если explorer.exe недоступен — пробуем штатный вызов ниже.
+    }
+  }
+  try {
+    await shell.openExternal(url);
+  } catch (err) {
+    if (process.platform === "win32" && isTelegramUri) {
+      await launchViaExplorer(url);
+      return;
+    }
+    throw err;
+  }
+}
+
 ipcMain.handle("files:open", async (_event, target) => {
   const str = String(target);
   if (str.startsWith("http://") || str.startsWith("https://") || str.startsWith("tg://")) {
-    await shell.openExternal(str);
-    return { ok: true };
+    try {
+      await openExternalUri(str);
+      return { ok: true };
+    } catch (error) {
+      return {
+        ok: false,
+        error: error && error.message ? error.message : "Не удалось открыть ссылку.",
+      };
+    }
   }
   const error = await shell.openPath(str);
   return error === "" ? { ok: true } : { ok: false, error };
@@ -240,6 +287,7 @@ function loadSettings() {
         autoBypass: Boolean(data.autoBypass),
         autoTelegram: Boolean(data.autoTelegram),
         autoWarp: Boolean(data.autoWarp),
+        excludeGames: Boolean(data.excludeGames),
         checkIntervalMinutes: Number(data.checkIntervalMinutes) || 60,
         warpMode: data.warpMode || "proxy",
       };
@@ -253,6 +301,7 @@ function loadSettings() {
     autoBypass: false,
     autoTelegram: false,
     autoWarp: false,
+    excludeGames: false,
     checkIntervalMinutes: 60,
     warpMode: "proxy",
   };
@@ -338,263 +387,83 @@ ipcMain.handle("app:check-updates", async () => {
 // ---------------------------------------------------------------------------
 // Cloudflare WARP bridge
 // ---------------------------------------------------------------------------
-function findWarpCli() {
-  const candidates = [
-    path.join(process.env.ProgramFiles || "C:\\Program Files", "Cloudflare", "Cloudflare WARP", "warp-cli.exe"),
-    path.join(process.env["ProgramFiles(x86)"] || "C:\\Program Files (x86)", "Cloudflare", "Cloudflare WARP", "warp-cli.exe"),
-  ];
-  for (const c of candidates) {
-    if (fs.existsSync(c)) return c;
-  }
-  return null;
-}
-
-function execWarpCli(args) {
-  return new Promise((resolve) => {
-    const cliPath = findWarpCli();
-    const cmd = cliPath || "warp-cli";
-    execFile(cmd, ["--accept-tos", ...args], { windowsHide: true, timeout: 5000 }, (err, stdout, stderr) => {
-      if (err) {
-        // Попытка без --accept-tos для старых версий
-        execFile(cmd, args, { windowsHide: true, timeout: 5000 }, (err2, stdout2, stderr2) => {
-          if (err2) {
-            resolve({ ok: false, error: (stderr2 || err2.message || "").trim(), stdout: (stdout2 || "").trim() });
-          } else {
-            resolve({ ok: true, stdout: (stdout2 || "").trim() });
-          }
-        });
-      } else {
-        resolve({ ok: true, stdout: (stdout || "").trim() });
-      }
-    });
-  });
-}
-
-async function fetchCloudflareTrace() {
-  try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 3500);
-    const res = await fetch("https://www.cloudflare.com/cdn-cgi/trace", { signal: controller.signal });
-    clearTimeout(timeout);
-    if (!res.ok) return null;
-    const text = await res.text();
-    const result = {};
-    for (const line of text.split("\n")) {
-      const idx = line.indexOf("=");
-      if (idx > 0) {
-        result[line.slice(0, idx).trim()] = line.slice(idx + 1).trim();
-      }
-    }
-    return result;
-  } catch {
-    return null;
-  }
-}
-
 let warpCachedMode = loadSettings().warpMode || "proxy";
 let warpCachedConnected = false;
 
-ipcMain.handle("warp:status", async () => {
-  const cli = findWarpCli();
-  const trace = await fetchCloudflareTrace();
-  const traceWarpOn = trace && trace.warp && trace.warp.toLowerCase() === "on";
+const warpController = createWarpController({
+  execFile,
+  fs,
+  path,
+  net,
+  app,
+  shell,
+  corePort: PORT,
+  loadSettings,
+  saveSettings,
+  onStateChanged: (state) => {
+    warpCachedConnected = Boolean(state.connected);
+    if (state.mode) warpCachedMode = state.mode;
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      try {
+        mainWindow.webContents.send("warp:status-changed", state);
+      } catch (_) {}
+      updateTrayMenu(mainWindow);
+    }
+  },
+});
 
-  if (!cli) {
-    return {
-      installed: false,
-      connected: Boolean(traceWarpOn),
-      mode: warpCachedMode,
-      proxyPort: 40000,
-      trace: trace || undefined,
-      message: "Служба Cloudflare WARP не обнаружена в системе Windows.",
-    };
+ipcMain.handle("warp:status", async (_event, options = {}) => {
+  const s = await warpController.getStatus({
+    skipTrace: Boolean(options && options.skipTrace),
+  });
+  const prevConnected = warpCachedConnected;
+  const prevMode = warpCachedMode;
+  warpCachedConnected = Boolean(s.connected);
+  if (s.mode) warpCachedMode = s.mode;
+  if (mainWindow && (prevConnected !== warpCachedConnected || prevMode !== warpCachedMode)) {
+    updateTrayMenu(mainWindow);
   }
-
-  const statusRes = await execWarpCli(["status"]);
-  const stdout = (statusRes.stdout || "").toLowerCase();
-  const isConnected = stdout.includes("connected") || traceWarpOn;
-  const isConnecting = stdout.includes("connecting");
-
-  let mode = warpCachedMode;
-  if (stdout.includes("proxy")) mode = "proxy";
-  else if (stdout.includes("warp")) mode = "warp";
-  else if (stdout.includes("doh")) mode = "doh";
-
-  return {
-    installed: true,
-    connected: isConnected,
-    connecting: isConnecting,
-    mode,
-    proxyPort: 40000,
-    trace: trace || undefined,
-  };
+  return s;
 });
 
 ipcMain.handle("warp:connect", async () => {
-  const cli = findWarpCli();
-  if (cli) {
-    const res = await execWarpCli(["connect"]);
-    warpCachedConnected = res.ok;
-    return res;
-  }
-  return {
-    ok: false,
-    error: "Служба Cloudflare WARP не установлена в системе. Нажмите «Скачать WARP» для установки официального клиента.",
-  };
+  return await warpController.connect();
 });
 
 ipcMain.handle("warp:disconnect", async () => {
-  const cli = findWarpCli();
-  if (cli) {
-    const res = await execWarpCli(["disconnect"]);
-    warpCachedConnected = false;
-    return res;
-  }
-  return { ok: true };
+  return await warpController.disconnect();
 });
 
 ipcMain.handle("warp:set-mode", async (_event, mode) => {
-  warpCachedMode = mode;
-  saveSettings({ ...loadSettings(), warpMode: mode });
-  const cli = findWarpCli();
-  if (cli) {
-    if (mode === "split") {
-      // Для раздельного туннелирования включаем режим туннеля с include-списком
-      await execWarpCli(["mode", "warp"]);
-      await execWarpCli(["tunnel", "split-tunnel", "set-mode", "include"]).catch(() => undefined);
-      return { ok: true };
-    }
-    let res = await execWarpCli(["set-mode", mode]);
-    if (!res.ok) {
-      res = await execWarpCli(["mode", mode]);
-    }
-    return res;
-  }
-  return { ok: true };
+  return await warpController.setMode(mode);
+});
+
+ipcMain.handle("warp:set-endpoint", async (_event, endpoint) => {
+  return await warpController.setEndpoint(endpoint);
 });
 
 ipcMain.handle("warp:set-split-tunnel", async (_event, options = {}) => {
-  const cli = findWarpCli();
-  const { enabled, domains = [], mode = "include" } = options;
-  if (cli) {
-    try {
-      if (enabled) {
-        await execWarpCli(["tunnel", "split-tunnel", "set-mode", mode]);
-        await execWarpCli(["tunnel", "split-tunnel", "reset"]).catch(() => undefined);
-        for (const d of domains) {
-          if (d && d.trim()) {
-            await execWarpCli(["tunnel", "split-tunnel", mode, "add", d.trim()]);
-          }
-        }
-      } else {
-        await execWarpCli(["tunnel", "split-tunnel", "set-mode", "exclude"]);
-      }
-      return { ok: true };
-    } catch (e) {
-      return { ok: false, error: e.message };
-    }
-  }
-  return { ok: true };
+  return await warpController.setSplitTunnel(options);
+});
+
+ipcMain.handle("warp:set-protocol", async (_event, protocol) => {
+  return await warpController.setProtocol(protocol);
 });
 
 ipcMain.handle("warp:register", async () => {
-  const cli = findWarpCli();
-  if (cli) {
-    return await execWarpCli(["registration", "new"]);
-  }
-  return { ok: true };
+  return await warpController.register();
 });
 
 ipcMain.handle("warp:open-download", async () => {
-  await shell.openExternal("https://1.1.1.1/");
-  return { ok: true };
+  return await warpController.openDownload();
 });
 
-function downloadFile(url, destPath, onProgress) {
-  return new Promise((resolve, reject) => {
-    const https = require("https");
-    const http = require("http");
-    const get = (targetUrl, redirects = 0) => {
-      if (redirects > 5) return reject(new Error("Слишком много перенаправлений при скачивании"));
-      const protocol = targetUrl.startsWith("https") ? https : http;
-      protocol.get(targetUrl, (res) => {
-        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-          return get(res.headers.location, redirects + 1);
-        }
-        if (res.statusCode !== 200) {
-          return reject(new Error(`Ошибка скачивания: HTTP ${res.statusCode}`));
-        }
-        const total = parseInt(res.headers["content-length"] || "60000000", 10);
-        let downloaded = 0;
-        const fileStream = fs.createWriteStream(destPath);
-        res.on("data", (chunk) => {
-          downloaded += chunk.length;
-          onProgress(downloaded, total);
-        });
-        res.pipe(fileStream);
-        fileStream.on("finish", () => {
-          fileStream.close(() => resolve());
-        });
-        fileStream.on("error", (err) => {
-          fs.unlink(destPath, () => undefined);
-          reject(err);
-        });
-      }).on("error", reject);
-    };
-    get(url);
-  });
-}
-
 ipcMain.handle("warp:install", async (event) => {
-  const send = (state) => {
+  return await warpController.install((state) => {
     try {
       event.sender.send("warp:install-progress", state);
     } catch (_) {}
-  };
-
-  const msiUrl = "https://1111-releases.cloudflareclient.com/windows/Cloudflare_WARP_Release-x64.msi";
-  const tempMsi = path.join(app.getPath("temp"), "Cloudflare_WARP_Release-x64.msi");
-
-  try {
-    send({ stage: "download", percent: 5, label: "Скачивание Cloudflare WARP..." });
-    await downloadFile(msiUrl, tempMsi, (downloaded, total) => {
-      const pct = 5 + Math.round((downloaded / total) * 65);
-      send({ stage: "download", percent: Math.min(70, pct), label: `Скачивание: ${Math.round(downloaded / 1024 / 1024)} из ${Math.round(total / 1024 / 1024)} МБ` });
-    });
-
-    send({ stage: "install", percent: 75, label: "Тихая установка службы WARP..." });
-
-    const script = [
-      "$ErrorActionPreference = 'Stop'",
-      `$arg = '/i \"${tempMsi.replace(/'/g, "''")}\" /qn /norestart'`,
-      "Start-Process -FilePath 'msiexec.exe' -ArgumentList $arg -Verb RunAs -Wait",
-    ].join("; ");
-
-    await run(POWERSHELL, ["-NoProfile", "-NonInteractive", "-Command", script]).catch(() => undefined);
-
-    send({ stage: "configure", percent: 90, label: "Регистрация и запуск службы..." });
-
-    for (let attempt = 0; attempt < 25; attempt++) {
-      const cli = findWarpCli();
-      if (cli) break;
-      await new Promise((r) => setTimeout(r, 1000));
-    }
-
-    const cli = findWarpCli();
-    if (!cli) {
-      return { ok: false, error: "Установка завершена, но служба WARP ещё инициализируется. Попробуйте через несколько секунд." };
-    }
-
-    await execWarpCli(["registration", "new"]).catch(() => undefined);
-    await execWarpCli(["mode", "warp"]).catch(() => undefined);
-    await execWarpCli(["connect"]).catch(() => undefined);
-
-    warpCachedConnected = true;
-    send({ stage: "done", percent: 100, label: "Готово! Cloudflare WARP установлен и подключён." });
-    return { ok: true };
-  } catch (err) {
-    return { ok: false, error: err.message };
-  }
+  });
 });
 
 let tray = null;
@@ -691,11 +560,11 @@ async function updateTrayMenu(win) {
               }
             }
             const targetUrl = link || "tg://proxy?server=127.0.0.1&port=1443";
-            shell.openExternal(targetUrl).catch(() => {
-              shell.openExternal("https://t.me/proxy?server=127.0.0.1&port=1443");
-            });
+            await openExternalUri(targetUrl).catch(() =>
+              openExternalUri("https://t.me/proxy?server=127.0.0.1&port=1443"),
+            );
           } catch (_) {
-            shell.openExternal("tg://proxy?server=127.0.0.1&port=1443");
+            openExternalUri("tg://proxy?server=127.0.0.1&port=1443").catch(() => undefined);
           }
         },
       },
@@ -705,15 +574,11 @@ async function updateTrayMenu(win) {
         checked: warpCachedConnected,
         click: async () => {
           try {
-            const cli = findWarpCli();
-            if (cli) {
-              await execWarpCli([warpCachedConnected ? "disconnect" : "connect"]);
-            }
-            warpCachedConnected = !warpCachedConnected;
+            await warpController.toggle();
           } catch (e) {
             console.error("Tray warp error:", e);
           }
-          setTimeout(() => updateTrayMenu(win), 600);
+          setTimeout(() => updateTrayMenu(win), 400);
         },
       },
       { type: "separator" },
@@ -776,7 +641,13 @@ function createTray(win) {
     });
 
     tray.on("right-click", () => {
-      updateTrayMenu(win);
+      warpController.getStatus({ skipTrace: true }).then((s) => {
+        warpCachedConnected = Boolean(s.connected);
+        if (s.mode) warpCachedMode = s.mode;
+        updateTrayMenu(win);
+      }).catch(() => {
+        updateTrayMenu(win);
+      });
     });
   } catch (err) {
     console.error(`не удалось инициализировать трей: ${err.message}`);
@@ -909,15 +780,17 @@ app.whenReady().then(async () => {
 
   // Автозапуск сервисов согласно настройкам пользователя
   const settings = loadSettings();
-  if (settings.autoWarp) {
-    const cli = findWarpCli();
-    if (cli) {
-      execWarpCli(["connect"]).then((res) => {
-        warpCachedConnected = res.ok;
-      }).catch(() => undefined);
-    } else {
-      warpCachedConnected = true;
-    }
+  if (settings.autoWarp && warpController.findWarpCli()) {
+    const targetMode = settings.warpMode || "proxy";
+    warpController
+      .setMode(targetMode)
+      .then((res) => {
+        if (res && res.ok) return warpController.connect();
+        return null;
+      })
+      .catch(() => undefined);
+  } else {
+    warpController.getStatus({ skipTrace: true, notify: true }).catch(() => undefined);
   }
 
   app.on("activate", () => {

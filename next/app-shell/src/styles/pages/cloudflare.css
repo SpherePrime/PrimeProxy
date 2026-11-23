@@ -4,8 +4,8 @@
 
 .warp-modes {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr));
+  gap: 10px;
   margin-top: 14px;
 }
 
@@ -13,7 +13,7 @@
   position: relative;
   display: flex;
   flex-direction: column;
-  padding: 16px;
+  padding: 14px;
   border-radius: var(--r-md);
   border: 1px solid var(--line);
   background: rgba(255, 255, 255, 0.02);
@@ -75,6 +75,8 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
   font-size: 12.5px;
 }
 
@@ -105,7 +107,7 @@
 
 .warp-trace-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(160px, 100%), 1fr));
   gap: 12px;
 }
 
@@ -148,7 +150,15 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 12px;
+}
+
+.warp-split-note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-dim);
+  line-height: 1.45;
 }
 
 .warp-split-tags {
@@ -186,12 +196,14 @@
 
 .warp-split-input-row {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
 .warp-split-input {
-  flex: 1;
-  height: 32px;
+  flex: 1 1 220px;
+  min-width: 0;
+  height: 34px;
   padding: 0 10px;
   border-radius: var(--r-sm);
   border: 1px solid var(--line);
@@ -204,4 +216,213 @@
 
 .warp-split-input:focus {
   border-color: var(--accent);
+}
+
+.warp-trace-hint {
+  margin: 12px 0 0;
+  font-size: 12px;
+  color: var(--text-mute);
+  line-height: 1.45;
+}
+
+.warp-proto-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.warp-proto-box__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+}
+
+.warp-proto-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.warp-proto-box__hint {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--text-mute);
+  line-height: 1.4;
+}
+
+.warp-service-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.hero.is-connecting {
+  border-color: rgba(245, 165, 36, 0.35);
+  background:
+    radial-gradient(70% 140% at 0% 50%, rgba(245, 165, 36, 0.14), transparent 62%),
+    linear-gradient(180deg, rgba(28, 24, 18, 0.95), rgba(16, 16, 16, 0.95));
+}
+
+.warp-endpoint-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.warp-endpoint-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.warp-endpoint-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.warp-endpoint-item.is-current {
+  border-color: var(--accent);
+  background: rgba(255, 106, 53, 0.06);
+}
+
+.warp-endpoint-item__info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.warp-endpoint-item__addr {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text);
+  word-break: break-all;
+}
+
+.warp-config-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.warp-config-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.warp-config-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.warp-config-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.warp-config-preview {
+  min-height: 185px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.warp-config-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.warp-awg {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.warp-awg-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.warp-awg-status-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.warp-awg-modes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(170px, 100%), 1fr));
+  gap: 8px;
+  min-width: 0;
+}
+
+.warp-awg-modes .btn {
+  width: 100%;
+  min-width: 0;
+  white-space: normal;
+  text-align: center;
+  padding: 6px 10px;
+}
+
+.warp-awg-domains {
+  min-height: 74px;
+  width: 100%;
+  box-sizing: border-box;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.warp-awg-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+@media (max-width: 520px) {
+  .warp-proto-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .warp-endpoint-item {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .warp-config-toolbar,
+  .warp-config-actions,
+  .warp-awg-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .warp-config-actions .btn,
+  .warp-awg-actions .btn {
+    width: 100%;
+  }
 }

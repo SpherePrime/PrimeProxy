@@ -14,14 +14,25 @@ export interface FileFilter {
   extensions: string[];
 }
 
+export type WarpMode =
+  | "warp"
+  | "warp+doh"
+  | "warp+dot"
+  | "proxy"
+  | "tunnel_only"
+  | "doh"
+  | "dot"
+  | "split";
+
 export interface AppSettings {
   autostart: boolean;
   startMinimized: boolean;
   autoBypass: boolean;
   autoTelegram: boolean;
   autoWarp: boolean;
+  excludeGames?: boolean;
   checkIntervalMinutes: number;
-  warpMode?: "warp" | "proxy" | "doh" | "split";
+  warpMode?: WarpMode;
 }
 
 export interface CheckUpdateResult {
@@ -53,13 +64,28 @@ export interface WarpTrace {
   http?: string;
 }
 
+export interface WarpProxyTrace extends WarpTrace {
+  latency_ms?: number;
+  via_proxy?: boolean;
+  ok?: boolean;
+}
+
 export interface WarpStatus {
   installed: boolean;
   connected: boolean;
   connecting?: boolean;
-  mode: "warp" | "proxy" | "doh" | "split";
+  unable?: boolean;
+  mode: WarpMode;
   proxyPort: number;
+  proxyListening?: boolean;
+  protocol?: "masque" | "wireguard";
+  endpoint?: string | null;
+  splitTunnelMode?: "include" | "exclude";
+  splitHosts?: string[];
+  reason?: string;
+  registrationMissing?: boolean;
   trace?: WarpTrace;
+  proxyTrace?: WarpProxyTrace;
   message?: string;
   error?: string;
 }
@@ -70,14 +96,24 @@ export interface WarpInstallProgress {
   label: string;
 }
 
+export interface WarpSplitTunnelResult {
+  ok: boolean;
+  error?: string;
+  applied?: string[];
+  rejected?: Array<{ value: string; reason: string }>;
+}
+
 export interface WarpBridge {
-  status: () => Promise<WarpStatus>;
-  connect: () => Promise<{ ok: boolean; error?: string }>;
+  status: (options?: { skipTrace?: boolean }) => Promise<WarpStatus>;
+  connect: () => Promise<{ ok: boolean; error?: string; status?: WarpStatus }>;
   disconnect: () => Promise<{ ok: boolean; error?: string }>;
-  setMode: (mode: "warp" | "proxy" | "doh" | "split") => Promise<{ ok: boolean; error?: string }>;
-  setSplitTunnel?: (options: { enabled: boolean; domains: string[]; mode?: "include" | "exclude" }) => Promise<{ ok: boolean; error?: string }>;
+  setMode: (mode: WarpMode) => Promise<{ ok: boolean; error?: string }>;
+  setEndpoint?: (endpoint: string) => Promise<{ ok: boolean; error?: string }>;
+  setSplitTunnel?: (options: { enabled: boolean; domains: string[]; mode?: "include" | "exclude" }) => Promise<WarpSplitTunnelResult>;
+  setProtocol?: (protocol: "MASQUE" | "WireGuard") => Promise<{ ok: boolean; error?: string }>;
   install?: () => Promise<{ ok: boolean; error?: string }>;
   onInstallProgress?: (callback: (state: WarpInstallProgress) => void) => () => void;
+  onStatusChanged?: (callback: (status: WarpStatus) => void) => () => void;
   register: () => Promise<{ ok: boolean; error?: string }>;
   openDownload: () => Promise<void>;
 }
@@ -109,6 +145,7 @@ const defaultSettings: AppSettings = {
   autoBypass: false,
   autoTelegram: false,
   autoWarp: false,
+  excludeGames: false,
   checkIntervalMinutes: 60,
 };
 
@@ -151,41 +188,97 @@ export function fileName(path: string): string {
 }
 
 let mockWarpConnected = false;
-let mockWarpMode: "warp" | "proxy" | "doh" | "split" = "proxy";
+let mockWarpMode: WarpMode = "proxy";
+let mockWarpProtocol: "masque" | "wireguard" = "masque";
+let mockWarpEndpoint: string | null = null;
+let mockSplitHosts: string[] = [];
+let mockLastTrace: WarpTrace | undefined;
+let mockLastProxyTrace: WarpProxyTrace | undefined;
+let mockWarpBridgeSingleton: WarpBridge | null = null;
+
+export function isElectronWarpAvailable(): boolean {
+  return Boolean(shellApi()?.warp);
+}
 
 export function warpBridge(): WarpBridge {
   const electronWarp = shellApi()?.warp;
   if (electronWarp) return electronWarp;
 
-  return {
-    status: async () => {
-      try {
-        const res = await fetch("https://www.cloudflare.com/cdn-cgi/trace");
-        const text = await res.text();
-        const trace: WarpTrace = {};
-        for (const line of text.split("\n")) {
-          const idx = line.indexOf("=");
-          if (idx > 0) {
-            const k = line.slice(0, idx).trim() as keyof WarpTrace;
-            trace[k] = line.slice(idx + 1).trim();
+  if (mockWarpBridgeSingleton) return mockWarpBridgeSingleton;
+
+  mockWarpBridgeSingleton = {
+    status: async (options) => {
+      if (!options?.skipTrace) {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 3000);
+        try {
+          const res = await fetch("https://www.cloudflare.com/cdn-cgi/trace", {
+            signal: controller.signal,
+          });
+          if (res.ok) {
+            const text = await res.text();
+            const parsed: WarpTrace = {};
+            for (const line of text.split("\n")) {
+              const idx = line.indexOf("=");
+              if (idx > 0) {
+                const k = line.slice(0, idx).trim() as keyof WarpTrace;
+                parsed[k] = line.slice(idx + 1).trim();
+              }
+            }
+            mockLastTrace = parsed;
           }
+        } catch {
+          // ignore trace errors or timeouts in browser mock
+        } finally {
+          clearTimeout(timeout);
         }
-        const isWarp = trace.warp?.toLowerCase() === "on";
-        return {
-          installed: true,
-          connected: isWarp || mockWarpConnected,
-          mode: mockWarpMode,
-          proxyPort: 40000,
-          trace,
-        };
-      } catch {
-        return {
-          installed: true,
-          connected: mockWarpConnected,
-          mode: mockWarpMode,
-          proxyPort: 40000,
-        };
+
+        if (mockWarpMode === "proxy" && mockWarpConnected) {
+          const proxyController = new AbortController();
+          const proxyTimeout = setTimeout(() => proxyController.abort(), 2500);
+          try {
+            const coreBase = import.meta.env.VITE_API || "http://127.0.0.1:7290";
+            const pRes = await fetch(`${coreBase}/api/warp/trace?proxy_port=40000`, {
+              signal: proxyController.signal,
+            });
+            if (pRes.ok) {
+              const pData = await pRes.json();
+              if (pData && pData.ok) {
+                mockLastProxyTrace = {
+                  ip: pData.ip || undefined,
+                  colo: pData.colo || undefined,
+                  warp: pData.warp || undefined,
+                  loc: pData.loc || undefined,
+                  latency_ms: typeof pData.latency_ms === "number" ? pData.latency_ms : undefined,
+                  via_proxy: Boolean(pData.via_proxy),
+                  ok: true,
+                };
+              }
+            }
+          } catch {
+            mockLastProxyTrace = undefined;
+          } finally {
+            clearTimeout(proxyTimeout);
+          }
+        } else {
+          mockLastProxyTrace = undefined;
+        }
       }
+
+      return {
+        installed: true,
+        connected: mockWarpConnected,
+        connecting: false,
+        mode: mockWarpMode,
+        proxyPort: 40000,
+        proxyListening: mockWarpConnected && mockWarpMode === "proxy",
+        protocol: mockWarpProtocol,
+        endpoint: mockWarpEndpoint,
+        splitTunnelMode: "exclude",
+        splitHosts: mockSplitHosts,
+        trace: mockLastTrace,
+        proxyTrace: mockLastProxyTrace,
+      };
     },
     connect: async () => {
       mockWarpConnected = true;
@@ -193,13 +286,47 @@ export function warpBridge(): WarpBridge {
     },
     disconnect: async () => {
       mockWarpConnected = false;
+      mockLastProxyTrace = undefined;
       return { ok: true };
     },
     setMode: async (mode) => {
       mockWarpMode = mode;
+      if (mode !== "split") {
+        mockSplitHosts = [];
+      }
       return { ok: true };
     },
-    setSplitTunnel: async () => ({ ok: true }),
+    setEndpoint: async (endpoint) => {
+      const trimmed = String(endpoint || "").trim();
+      if (!trimmed || /^(auto|reset|default|none)$/i.test(trimmed)) {
+        mockWarpEndpoint = null;
+      } else {
+        mockWarpEndpoint = trimmed;
+      }
+      return { ok: true };
+    },
+    setSplitTunnel: async ({ enabled, domains }) => {
+      if (!enabled) {
+        mockSplitHosts = [];
+        return { ok: true, applied: [], rejected: [] };
+      }
+      const rejected = domains
+        .filter((d) => /\.exe$/i.test(d.trim()))
+        .map((value) => ({
+          value,
+          reason: "Клиент Cloudflare WARP не поддерживает .exe-файлы в раздельном туннеле.",
+        }));
+      const valid = domains.filter((d) => d.trim() && !/\.exe$/i.test(d.trim()));
+      if (domains.length > 0 && valid.length === 0 && rejected.length > 0) {
+        return { ok: false, error: rejected[0].reason, applied: [], rejected };
+      }
+      mockSplitHosts = valid;
+      return { ok: true, applied: valid, rejected };
+    },
+    setProtocol: async (protocol) => {
+      mockWarpProtocol = protocol.toLowerCase() === "wireguard" ? "wireguard" : "masque";
+      return { ok: true };
+    },
     install: async () => {
       mockWarpConnected = true;
       return { ok: true };
@@ -209,5 +336,7 @@ export function warpBridge(): WarpBridge {
       window.open("https://1.1.1.1/", "_blank");
     },
   };
+
+  return mockWarpBridgeSingleton;
 }
 
