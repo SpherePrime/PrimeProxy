@@ -90,6 +90,18 @@ Write-Host "=============================================" -ForegroundColor Gree
 
 if ($installers.Count -gt 0) {
     $targetExe = $installers[0]
+    
+    # Копируем в корневую папку release/ для быстрого и удобного доступа
+    $rootReleaseDir = Join-Path $RepoRoot "release"
+    if (-not (Test-Path $rootReleaseDir)) {
+        New-Item -ItemType Directory -Path $rootReleaseDir -Force | Out-Null
+    }
+    $rootExePath = Join-Path $rootReleaseDir $targetExe.Name
+    if ($targetExe.FullName -ne $rootExePath) {
+        Copy-Item -Path $targetExe.FullName -Destination $rootExePath -Force
+        $targetExe = Get-Item $rootExePath
+    }
+
     $sizeMb = [math]::Round($targetExe.Length / 1MB, 2)
     $hash = (Get-FileHash -Path $targetExe.FullName -Algorithm SHA256).Hash
 
