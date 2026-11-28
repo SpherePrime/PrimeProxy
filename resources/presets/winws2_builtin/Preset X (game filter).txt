@@ -15,7 +15,7 @@
 --ipcache-hostname=1
 
 --wf-tcp-out=80,443-65535
---wf-udp-out=80,443-65535
+--wf-udp-out=80,443,500,50000-65535
 
 --wf-raw-part=@windivert.filter/windivert_part.discord_media.txt
 --wf-raw-part=@windivert.filter/windivert_part.stun.txt
@@ -236,33 +236,6 @@
 --name=Amazon UDP
 --filter-udp=443-65535
 --ipset=lists/ipset-amazon.txt
---out-range=-n8
---payload=all
---lua-desync=fake:blob=quic_google:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:repeats=10:payload=all
-
---new
-
---name=Roblox · игра (UDP)
---filter-udp=443-65535
---ipset=lists/ipset-roblox.txt
---out-range=-n8
---payload=all
---lua-desync=fake:blob=quic_google:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:repeats=10:payload=all
-
---new
-
---name=League of Legends RU UDP
---filter-udp=443-65535
---ipset=lists/ipset-lol-ru.txt
---out-range=-n8
---payload=all
---lua-desync=fake:blob=quic_google:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:repeats=10:payload=all
-
---new
-
---name=League of Legends EUW UDP
---filter-udp=443-65535
---ipset=lists/ipset-lol-euw.txt
 --out-range=-n8
 --payload=all
 --lua-desync=fake:blob=quic_google:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:repeats=10:payload=all

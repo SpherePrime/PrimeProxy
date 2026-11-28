@@ -514,3 +514,17 @@ export function IconFolder({ size = 16, className }: IconProps) {
     </svg>
   );
 }
+
+/** Геймпад / Игры. */
+export function IconGamepad({ size = 16, className }: IconProps) {
+  return (
+    <svg {...svgProps(size)} className={className}>
+      <path d="M6 12h4M8 10v4" />
+      <circle cx="15" cy="11" r="1" fill="currentColor" />
+      <circle cx="17" cy="13" r="1" fill="currentColor" />
+      <rect x="2" y="6" width="20" height="12" rx="4" />
+    </svg>
+  );
+}
+
+

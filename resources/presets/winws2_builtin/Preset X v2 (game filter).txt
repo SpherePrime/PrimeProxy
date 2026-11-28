@@ -15,7 +15,7 @@
 --ipcache-lifetime=8400
 --ipcache-hostname=1
 --wf-tcp-out=80,443-65535
---wf-udp-out=1-65535
+--wf-udp-out=80,443,500,50000-65535
 --wf-raw-part=@windivert.filter/windivert_part.discord_media.txt
 --wf-raw-part=@windivert.filter/windivert_part.stun.txt
 --wf-raw-part=@windivert.filter/windivert_part.wireguard.txt
@@ -194,15 +194,6 @@
 --lua-desync=send:repeats=2
 --lua-desync=syndata:blob=tls_google
 --lua-desync=multisplit
-
---new
-
---name=Roblox · игра (UDP)
---filter-udp=443-65535
---ipset=lists/ipset-roblox.txt
---out-range=-n8
---payload=all
---lua-desync=fake:blob=quic_google:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:repeats=10:payload=all
 
 --new
 

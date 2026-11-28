@@ -18,6 +18,7 @@ interface ProfileTileProps {
   group: PresetGroup;
   enabled: boolean;
   disabled: boolean;
+  gameProtected?: boolean;
   actionsDisabled?: boolean;
   onToggle: (target: string) => void;
   top5: ProfileScore[];
@@ -39,6 +40,7 @@ export function ProfileTile({
   group,
   enabled,
   disabled,
+  gameProtected = false,
   actionsDisabled = false,
   onToggle,
   top5,
@@ -96,19 +98,25 @@ export function ProfileTile({
           type="button"
           className="tile__main"
           onClick={() => onToggle(group.target)}
-          disabled={disabled}
+          disabled={disabled || gameProtected}
+          title={gameProtected ? "Сервис исключён игровым фильтром и направляется напрямую" : undefined}
           aria-pressed={enabled}
         >
           <ServiceBadge name={group.target} size={36} />
           <span className="tile__text">
             <span className="tile__name">
               {group.target}
-              {hasHostsSync && (
+              {gameProtected && (
+                <span className="chip chip--xs chip--mute" title="Игровой фильтр: трафик идёт напрямую без задержек">
+                  Игровой фильтр
+                </span>
+              )}
+              {hasHostsSync && !gameProtected && (
                 <span className="chip chip--xs chip--hosts" title="Точечная DNS-маршрутизация и DPI-десинк">
                   DPI + DNS
                 </span>
               )}
-              {isWarpFallback && (
+              {isWarpFallback && !gameProtected && (
                 <span
                   className="chip chip--xs chip--hosts"
                   style={{ borderColor: "rgba(238, 133, 12, 0.4)", color: "#EE850C", background: "rgba(238, 133, 12, 0.12)" }}

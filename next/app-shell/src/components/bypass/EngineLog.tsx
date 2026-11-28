@@ -1,16 +1,37 @@
-import { useEffect, useRef } from "react";
-import { IconTrash } from "../Icons";
+import { useEffect, useRef, useState } from "react";
+import { IconCheck, IconCopy, IconDownload, IconTrash } from "../Icons";
 import { Panel } from "../ui/Panel";
 import type { BypassModel } from "./useBypass";
 
 export function EngineLog({ model }: { model: BypassModel }) {
   const logRef = useRef<HTMLPreElement>(null);
   const stickRef = useRef(true);
+  const [copied, setCopied] = useState(false);
 
   useEffect(() => {
     const el = logRef.current;
     if (el && stickRef.current) el.scrollTop = el.scrollHeight;
   }, [model.logLines]);
+
+  const handleCopy = () => {
+    if (model.logLines.length === 0) return;
+    navigator.clipboard.writeText(model.logLines.join("\n"));
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
+  const handleDownload = () => {
+    if (model.logLines.length === 0) return;
+    const blob = new Blob([model.logLines.join("\n")], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `primebypass-engine-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}.log`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
 
   const state = model.running ? "идёт запись" : model.offline ? "нет связи" : "ожидание";
 
@@ -20,6 +41,26 @@ export function EngineLog({ model }: { model: BypassModel }) {
       meta={
         <>
           <span className="chip">{model.logLines.length} строк</span>
+          <button
+            type="button"
+            className="btn btn--ghost btn--icon"
+            onClick={handleCopy}
+            disabled={model.logLines.length === 0}
+            aria-label="Скопировать журнал в буфер обмена"
+            title={copied ? "Скопировано!" : "Скопировать журнал"}
+          >
+            {copied ? <IconCheck size={14} /> : <IconCopy size={14} />}
+          </button>
+          <button
+            type="button"
+            className="btn btn--ghost btn--icon"
+            onClick={handleDownload}
+            disabled={model.logLines.length === 0}
+            aria-label="Скачать лог в файл"
+            title="Скачать лог (.log)"
+          >
+            <IconDownload size={14} />
+          </button>
           <button
             type="button"
             className="btn btn--ghost btn--icon"

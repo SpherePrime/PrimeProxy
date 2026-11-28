@@ -9,7 +9,16 @@ import {
 } from "../../api";
 import { STATUS_LABELS, STATUS_TONE } from "../../data/checkDomains";
 import { addCustomService, readCustomServices } from "../bypass/customServices";
-import { IconCheck, IconGauge, IconGlobe, IconPlus, IconRefresh, IconSearch } from "../Icons";
+import {
+  IconCheck,
+  IconCopy,
+  IconDownload,
+  IconGauge,
+  IconGlobe,
+  IconPlus,
+  IconRefresh,
+  IconSearch,
+} from "../Icons";
 import { ServiceBadge } from "../ServiceBadge";
 import { EmptyState } from "../ui/EmptyState";
 import { Notice } from "../ui/Notice";
@@ -70,6 +79,53 @@ export function DeepDiagnosticPanel({ mode }: DeepDiagnosticPanelProps) {
   const [regionsLoading, setRegionsLoading] = useState(false);
   const [regionsError, setRegionsError] = useState("");
   const [regions, setRegions] = useState<GameRegionInfo[] | null>(null);
+  const [deepCopied, setDeepCopied] = useState(false);
+  const [regionsCopied, setRegionsCopied] = useState(false);
+
+  const handleCopyDeep = () => {
+    if (!deepResult) return;
+    const text = [
+      `Глубокая проверка CDN: ${deepResult.main_domain}`,
+      `Статус: ${deepResult.summary.status} | Доступно: ${deepResult.summary.ok_count}/${deepResult.summary.total_hosts}`,
+      "",
+      ...deepResult.results.map(
+        (r) =>
+          `${r.domain} [${r.role}]: ${r.status}${r.latency_ms ? ` ${r.latency_ms} мс` : ""}${
+            r.error ? ` (${r.error})` : ""
+          }`,
+      ),
+    ].join("\n");
+    navigator.clipboard.writeText(text);
+    setDeepCopied(true);
+    setTimeout(() => setDeepCopied(false), 2000);
+  };
+
+  const handleDownloadDeep = () => {
+    if (!deepResult) return;
+    const json = JSON.stringify(deepResult, null, 2);
+    const blob = new Blob([json], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `deep-cdn-${deepResult.main_domain}-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
+  const handleCopyRegions = () => {
+    if (!regions || regions.length === 0) return;
+    const text = regions
+      .map(
+        (r) =>
+          `${r.game} - ${r.region} (${r.host}): ${r.reachable ? `${r.latency_ms} мс` : "недоступен"}`,
+      )
+      .join("\n");
+    navigator.clipboard.writeText(text);
+    setRegionsCopied(true);
+    setTimeout(() => setRegionsCopied(false), 2000);
+  };
 
   const runDeep = async (rawTarget: string) => {
     const clean = rawTarget.trim();
@@ -159,7 +215,27 @@ export function DeepDiagnosticPanel({ mode }: DeepDiagnosticPanelProps) {
           note="Проверяет основной сайт, API-шлюзы и CDN-поддомены по отдельности — помогает выявить скрытую блокировку статики или видеопотоков."
           meta={
             deepResult ? (
-              <span className="chip chip--accent">{deepResult.main_domain}</span>
+              <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
+                <span className="chip chip--accent">{deepResult.main_domain}</span>
+                <button
+                  type="button"
+                  className="btn btn--ghost btn--icon"
+                  onClick={handleCopyDeep}
+                  title={deepCopied ? "Скопировано!" : "Скопировать результаты"}
+                  aria-label="Скопировать результаты глубокой проверки"
+                >
+                  {deepCopied ? <IconCheck size={14} /> : <IconCopy size={14} />}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn--ghost btn--icon"
+                  onClick={handleDownloadDeep}
+                  title="Скачать JSON"
+                  aria-label="Скачать результаты глубокой проверки в JSON"
+                >
+                  <IconDownload size={14} />
+                </button>
+              </div>
             ) : undefined
           }
         >
@@ -386,21 +462,34 @@ export function DeepDiagnosticPanel({ mode }: DeepDiagnosticPanelProps) {
         title="Игровой пинг до серверов"
         note="Замер медианной задержки до 8 ключевых европейских игровых датацентров и узла Cloudflare Anycast."
         meta={
-          <button
-            type="button"
-            className="btn btn--outline btn--sm"
-            onClick={() => void handleFetchRegions()}
-            disabled={regionsLoading}
-          >
-            {regionsLoading ? (
-              <span className="spinner" />
-            ) : regions ? (
-              <IconRefresh size={15} />
-            ) : (
-              <IconGlobe size={15} />
+          <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
+            {regions && regions.length > 0 && (
+              <button
+                type="button"
+                className="btn btn--ghost btn--icon"
+                onClick={handleCopyRegions}
+                title={regionsCopied ? "Скопировано!" : "Скопировать замеры пинга"}
+                aria-label="Скопировать замеры пинга"
+              >
+                {regionsCopied ? <IconCheck size={14} /> : <IconCopy size={14} />}
+              </button>
             )}
-            {regionsLoading ? "Измеряю пинг…" : "Измерить пинг до серверов"}
-          </button>
+            <button
+              type="button"
+              className="btn btn--outline btn--sm"
+              onClick={() => void handleFetchRegions()}
+              disabled={regionsLoading}
+            >
+              {regionsLoading ? (
+                <span className="spinner" />
+              ) : regions ? (
+                <IconRefresh size={15} />
+              ) : (
+                <IconGlobe size={15} />
+              )}
+              {regionsLoading ? "Измеряю пинг…" : "Измерить пинг до серверов"}
+            </button>
+          </div>
         }
       >
         {regionsError && (

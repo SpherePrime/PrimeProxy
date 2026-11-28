@@ -39,6 +39,9 @@ const WARP_REG_URL: &str = "https://api.cloudflareclient.com/v0a2158/reg";
 const CF_TRACE_URL: &str = "https://www.cloudflare.com/cdn-cgi/trace";
 const SING_BOX_RELEASES_URL: &str =
     "https://api.github.com/repos/Leadaxe/sing-box-lx/releases?per_page=5";
+const FALLBACK_SING_BOX_URL: &str =
+    "https://github.com/Leadaxe/sing-box-lx/releases/download/v1.14.0-lx.beta.2/sing-box-1.14.0-lx.beta.2-windows-amd64.zip";
+const FALLBACK_SING_BOX_VERSION: &str = "v1.14.0-lx.beta.2";
 const MIN_SING_BOX_BYTES: u64 = 5 * 1024 * 1024;
 const DEFAULT_TUNNEL_PROXY_PORT: u16 = 40000;
 const FALLBACK_WARP_ENDPOINTS: [&str; 5] = [
@@ -1329,13 +1332,18 @@ pub fn sing_box_candidates(resources_dir: &str) -> Vec<PathBuf> {
     } else {
         "sing-box"
     };
-    let mut candidates = Vec::with_capacity(4);
+    let mut candidates = Vec::with_capacity(8);
     if !resources_dir.trim().is_empty() {
-        candidates.push(PathBuf::from(resources_dir).join(exe_name));
+        let res_path = PathBuf::from(resources_dir);
+        candidates.push(res_path.join(exe_name));
+        candidates.push(res_path.join("bin-windows").join("x86_64").join(exe_name));
+        candidates.push(res_path.join("bin-windows").join(exe_name));
     }
     if let Ok(current) = std::env::current_exe() {
         if let Some(dir) = current.parent() {
             candidates.push(dir.join(exe_name));
+            candidates.push(dir.join("resources").join("bin-windows").join("x86_64").join(exe_name));
+            candidates.push(dir.join("resources").join(exe_name));
         }
     }
     candidates.push(primebypass_data_dir().join("runtime").join(exe_name));
@@ -1391,6 +1399,7 @@ struct ManagedTunnel {
     domains: Vec<String>,
     endpoint: String,
     proxy_port: u16,
+    game_filter: bool,
     #[allow(dead_code)]
     config_path: String,
 }
@@ -1498,54 +1507,47 @@ async fn install_sing_box_core() -> Result<(String, String), String> {
             .get(SING_BOX_RELEASES_URL)
             .header("Accept", "application/vnd.github+json")
             .send()
-            .await
-            .map_err(|error| format!("не удалось получить список релизов sing-box-lx: {error}"))?;
-
-        if !releases_resp.status().is_success() {
-            return Err(format!(
-                "GitHub API вернул HTTP {} при поиске sing-box-lx",
-                releases_resp.status()
-            ));
-        }
-
-        let releases: Value = releases_resp
-            .json()
-            .await
-            .map_err(|error| format!("некорректный JSON релизов sing-box-lx: {error}"))?;
-
-        let release_list = releases
-            .as_array()
-            .ok_or_else(|| "ответ GitHub API не является списком релизов".to_string())?;
+            .await;
 
         let mut selected: Option<(String, String)> = None;
-        for release in release_list {
-            let tag = release["tag_name"].as_str().unwrap_or("unknown");
-            let Some(assets) = release["assets"].as_array() else {
-                continue;
-            };
-            for asset in assets {
-                let Some(name) = asset["name"].as_str() else {
-                    continue;
-                };
-                if name.starts_with("sing-box-")
-                    && name.contains("-lx.")
-                    && name.ends_with("-windows-amd64.zip")
-                {
-                    if let Some(url) = asset["browser_download_url"].as_str() {
-                        selected = Some((url.to_string(), tag.to_string()));
-                        break;
+        if let Ok(resp) = releases_resp {
+            if resp.status().is_success() {
+                if let Ok(releases) = resp.json::<Value>().await {
+                    if let Some(release_list) = releases.as_array() {
+                        for release in release_list {
+                            let tag = release["tag_name"].as_str().unwrap_or("unknown");
+                            let Some(assets) = release["assets"].as_array() else {
+                                continue;
+                            };
+                            for asset in assets {
+                                let Some(name) = asset["name"].as_str() else {
+                                    continue;
+                                };
+                                if name.starts_with("sing-box-")
+                                    && name.contains("-lx.")
+                                    && name.ends_with("-windows-amd64.zip")
+                                {
+                                    if let Some(url) = asset["browser_download_url"].as_str() {
+                                        selected = Some((url.to_string(), tag.to_string()));
+                                        break;
+                                    }
+                                }
+                            }
+                            if selected.is_some() {
+                                break;
+                            }
+                        }
                     }
                 }
             }
-            if selected.is_some() {
-                break;
-            }
         }
 
-        let (download_url, version) = selected.ok_or_else(|| {
-            "подходящий архив sing-box-*-lx.*-windows-amd64.zip не найден в релизах GitHub"
-                .to_string()
-        })?;
+        let (download_url, version) = selected.unwrap_or_else(|| {
+            (
+                FALLBACK_SING_BOX_URL.to_string(),
+                FALLBACK_SING_BOX_VERSION.to_string(),
+            )
+        });
 
         let zip_resp = client
             .get(&download_url)
@@ -1693,6 +1695,9 @@ pub fn normalize_excluded_processes(processes: &[String]) -> Vec<String> {
         "sing-box.exe".to_string(),
         "Prime.exe".to_string(),
         "PrimeDesktop.exe".to_string(),
+        "steam.exe".to_string(),
+        "steamwebhelper.exe".to_string(),
+        "EpicGamesLauncher.exe".to_string(),
     ];
     for raw in processes {
         let trimmed = raw.trim();
@@ -1706,6 +1711,54 @@ pub fn normalize_excluded_processes(processes: &[String]) -> Vec<String> {
     out
 }
 
+const WARP_GAME_DOMAINS_DIRECT: [&str; 24] = [
+    "steampowered.com",
+    "steamcommunity.com",
+    "steamstatic.com",
+    "steamcontent.com",
+    "steamserver.net",
+    "epicgames.com",
+    "unrealengine.com",
+    "fortnite.com",
+    "xboxlive.com",
+    "xbox.com",
+    "microsoftstore.com",
+    "roblox.com",
+    "rbxcdn.com",
+    "riotgames.com",
+    "leagueoflegends.com",
+    "valorgame.com",
+    "pvp.net",
+    "ubisoft.com",
+    "uplay.com",
+    "battle.net",
+    "blizzard.com",
+    "ea.com",
+    "origin.com",
+    "gog.com",
+];
+
+const WARP_GAME_PROCESSES: [&str; 18] = [
+    "steam.exe",
+    "steamwebhelper.exe",
+    "EpicGamesLauncher.exe",
+    "UnrealVersionSelector.exe",
+    "RobloxPlayerBeta.exe",
+    "RobloxCrashHandler.exe",
+    "RiotClientServices.exe",
+    "VALORANT-Win64-Shipping.exe",
+    "LeagueClient.exe",
+    "League of Legends.exe",
+    "cs2.exe",
+    "dota2.exe",
+    "Battle.net.exe",
+    "EADesktop.exe",
+    "Origin.exe",
+    "UbisoftConnect.exe",
+    "upc.exe",
+    "GOG Galaxy.exe",
+];
+
 /// Собирает JSON-конфигурацию `sing-box` версии 1.14 с AmneziaWG-профилем.
 pub fn build_sing_box_config(
     creds: &WarpCredentials,
@@ -1714,6 +1767,7 @@ pub fn build_sing_box_config(
     excluded_processes: &[String],
     endpoint: &str,
     proxy_port: u16,
+    game_filter: bool,
 ) -> Result<Value, String> {
     if !matches!(mode, "split" | "full" | "proxy") {
         return Err(format!(
@@ -1726,10 +1780,29 @@ pub fn build_sing_box_config(
     let (ep_ip, ep_port) = parse_endpoint_host_port(endpoint)?;
     let addr_v4 = ensure_cidr(&creds.address_v4, "/32");
 
+    let filtered_domains: Vec<String> = if game_filter {
+        domains
+            .iter()
+            .filter(|d| {
+                let lower = d.to_lowercase();
+                !WARP_GAME_DOMAINS_DIRECT.iter().any(|g| lower.ends_with(g))
+            })
+            .cloned()
+            .collect()
+    } else {
+        domains.to_vec()
+    };
+
     let mut dns_rules = Vec::new();
+    if game_filter {
+        dns_rules.push(json!({
+            "domain_suffix": WARP_GAME_DOMAINS_DIRECT,
+            "server": "local-dns",
+        }));
+    }
     let dns_final = if mode == "split" {
         dns_rules.push(json!({
-            "domain_suffix": domains,
+            "domain_suffix": filtered_domains,
             "server": "remote-dns",
         }));
         "local-dns"
@@ -1770,7 +1843,15 @@ pub fn build_sing_box_config(
         }));
     }
 
-    let direct_processes = normalize_excluded_processes(excluded_processes);
+    let mut combined_excluded = excluded_processes.to_vec();
+    if game_filter {
+        for p in WARP_GAME_PROCESSES {
+            if !combined_excluded.iter().any(|existing| existing.eq_ignore_ascii_case(p)) {
+                combined_excluded.push(p.to_string());
+            }
+        }
+    }
+    let direct_processes = normalize_excluded_processes(&combined_excluded);
     let mut route_rules = vec![
         json!({
             "action": "sniff",
@@ -1788,6 +1869,17 @@ pub fn build_sing_box_config(
             "outbound": "direct",
         }),
     ];
+    if game_filter {
+        route_rules.push(json!({
+            "domain_suffix": WARP_GAME_DOMAINS_DIRECT,
+            "outbound": "direct",
+        }));
+        route_rules.push(json!({
+            "protocol": "udp",
+            "port_range": ["1024:49999"],
+            "outbound": "direct",
+        }));
+    }
     if mode == "split" || mode == "full" {
         route_rules.push(json!({
             "inbound": ["tun-in"],
@@ -1801,7 +1893,7 @@ pub fn build_sing_box_config(
             "outbound": "proxy",
         }));
         route_rules.push(json!({
-            "domain_suffix": domains,
+            "domain_suffix": filtered_domains,
             "outbound": "proxy",
         }));
     } else if mode == "full" {
@@ -1891,6 +1983,8 @@ pub struct StartTunnelRequest {
     pub proxy_port: Option<u16>,
     #[serde(default)]
     pub endpoint: Option<String>,
+    #[serde(default)]
+    pub game_filter: Option<bool>,
 }
 
 /// GET /api/warp/tunnel/status — состояние встроенного туннеля sing-box-lx.
@@ -1898,7 +1992,7 @@ pub async fn tunnel_status(State(state): State<WarpTunnelState>) -> Json<Value> 
     let core_path = locate_sing_box_exe(&state.inner.resources_dir);
     let core_installed = core_path.is_some();
 
-    let (running, pid, mode, domains, endpoint, proxy_port, last_error) = match state.inner.data.lock() {
+    let (running, pid, mode, domains, endpoint, proxy_port, game_filter, last_error) = match state.inner.data.lock() {
         Ok(mut guard) => {
             if let Some(tunnel) = guard.active.as_mut() {
                 match tunnel.child.try_wait() {
@@ -1927,6 +2021,7 @@ pub async fn tunnel_status(State(state): State<WarpTunnelState>) -> Json<Value> 
                     tunnel.domains.clone(),
                     Some(tunnel.endpoint.clone()),
                     Some(tunnel.proxy_port),
+                    tunnel.game_filter,
                     guard.last_error.clone(),
                 )
             } else {
@@ -1937,6 +2032,7 @@ pub async fn tunnel_status(State(state): State<WarpTunnelState>) -> Json<Value> 
                     Vec::new(),
                     None,
                     None,
+                    false,
                     guard.last_error.clone(),
                 )
             }
@@ -1948,6 +2044,7 @@ pub async fn tunnel_status(State(state): State<WarpTunnelState>) -> Json<Value> 
             Vec::new(),
             None,
             None,
+            false,
             Some("внутреннее состояние туннеля повреждено".to_string()),
         ),
     };
@@ -1960,6 +2057,7 @@ pub async fn tunnel_status(State(state): State<WarpTunnelState>) -> Json<Value> 
         "domains": domains,
         "endpoint": endpoint,
         "proxy_port": proxy_port,
+        "game_filter": game_filter,
         "core_installed": core_installed,
         "core_path": core_path,
         "last_error": last_error,
@@ -2009,16 +2107,18 @@ pub async fn tunnel_start(
             })),
         ));
     }
-    let domains = normalize_tunnel_domains(req.domains.as_deref().unwrap_or(&[]));
+    let mut domains = normalize_tunnel_domains(req.domains.as_deref().unwrap_or(&[]));
     let excluded_processes = req.excluded_processes.unwrap_or_default();
+    let game_filter = req.game_filter.unwrap_or(false);
     if mode == "split" && domains.is_empty() {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({
-                "ok": false,
-                "error": "для раздельного туннеля укажите хотя бы один домен"
-            })),
-        ));
+        domains = vec![
+            "telegram.org".to_string(),
+            "t.me".to_string(),
+            "web.telegram.org".to_string(),
+            "gemini.google.com".to_string(),
+            "notion.so".to_string(),
+            "linkedin.com".to_string(),
+        ];
     }
     let proxy_port = req
         .proxy_port
@@ -2090,6 +2190,7 @@ pub async fn tunnel_start(
             &excluded_processes,
             &endpoint,
             proxy_port,
+            game_filter,
         )
             .map_err(|error| {
                 (
@@ -2182,6 +2283,8 @@ pub async fn tunnel_start(
                 )
             })?;
         let pid = child.id();
+        #[cfg(windows)]
+        crate::win_tools::assign_process_to_job(pid);
 
         tokio::time::sleep(Duration::from_millis(1500)).await;
 
@@ -2242,6 +2345,7 @@ pub async fn tunnel_start(
                             domains: domains.clone(),
                             endpoint: endpoint.clone(),
                             proxy_port,
+                            game_filter,
                             config_path: config_path_str.clone(),
                         });
                     }
@@ -2253,6 +2357,7 @@ pub async fn tunnel_start(
                         "domains": domains,
                         "endpoint": endpoint,
                         "proxy_port": proxy_port,
+                        "game_filter": game_filter,
                         "trace": {
                             "ip": fields.ip,
                             "colo": fields.colo,
@@ -2452,6 +2557,7 @@ mod tests {
             &["cs2.exe".to_string()],
             "162.159.192.1:2408",
             40000,
+            false,
         )
         .expect("split config");
         assert_eq!(split["dns"]["final"], "local-dns");
@@ -2480,7 +2586,7 @@ mod tests {
         assert_eq!(split["route"]["final"], "direct");
 
         // Пустой split отклоняется, чтобы случайно не пускать лишнее через WARP.
-        assert!(build_sing_box_config(&creds, "split", &[], &[], "162.159.192.1:2408", 40000).is_err());
+        assert!(build_sing_box_config(&creds, "split", &[], &[], "162.159.192.1:2408", 40000, false).is_err());
 
         // AmneziaWG + QUIC параметры в endpoints[0].
         let ep = &split["endpoints"][0];
@@ -2497,7 +2603,7 @@ mod tests {
         assert_eq!(ep["peers"][0]["reserved"], json!([12, 34, 56]));
 
         // Режим full: .ru/.su/.xn--p1ai идут в direct/local-dns, final = proxy.
-        let full = build_sing_box_config(&creds, "full", &[], &[], "188.114.96.1:2408", 40000)
+        let full = build_sing_box_config(&creds, "full", &[], &[], "188.114.96.1:2408", 40000, false)
             .expect("full config");
         assert_eq!(full["dns"]["final"], "remote-dns");
         assert_eq!(full["dns"]["rules"][0]["domain_suffix"], json!(["ru", "su", "xn--p1ai"]));
@@ -2507,12 +2613,33 @@ mod tests {
         assert_eq!(full["inbounds"].as_array().expect("inbounds").len(), 2);
 
         // Режим proxy: только socks-in (без tun), final = proxy.
-        let proxy = build_sing_box_config(&creds, "proxy", &[], &[], "162.159.193.10:2408", 41234)
+        let proxy = build_sing_box_config(&creds, "proxy", &[], &[], "162.159.193.10:2408", 41234, false)
             .expect("proxy config");
         assert_eq!(proxy["inbounds"].as_array().expect("inbounds").len(), 1);
         assert_eq!(proxy["inbounds"][0]["type"], "socks");
         assert_eq!(proxy["inbounds"][0]["listen_port"], 41234);
         assert_eq!(proxy["route"]["final"], "proxy");
+
+        // Режим с game_filter: true исключает UDP 1024-49999 и игровые домены
+        let with_game_filter = build_sing_box_config(
+            &creds,
+            "full",
+            &[],
+            &[],
+            "188.114.96.1:2408",
+            40000,
+            true,
+        )
+        .expect("game filter config");
+        let rules = with_game_filter["route"]["rules"].as_array().expect("rules");
+        assert!(rules.iter().any(|r| {
+            r.get("protocol") == Some(&json!("udp"))
+                && r.get("port_range") == Some(&json!(["1024:49999"]))
+                && r.get("outbound") == Some(&json!("direct"))
+        }));
+        assert!(rules.iter().any(|r| {
+            r.get("domain_suffix").is_some() && r.get("outbound") == Some(&json!("direct"))
+        }));
     }
 
     #[test]

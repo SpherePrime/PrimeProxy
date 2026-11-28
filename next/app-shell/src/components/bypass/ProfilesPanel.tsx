@@ -1,15 +1,27 @@
 import { useState } from "react";
-import { IconBolt, IconClose, IconPlus, IconShieldCheck } from "../Icons";
+import {
+  IconBolt,
+  IconClose,
+  IconDownload,
+  IconGamepad,
+  IconPlus,
+  IconShieldCheck,
+  IconUpload,
+} from "../Icons";
 import { EmptyState } from "../ui/EmptyState";
 import { Notice } from "../ui/Notice";
 import { Panel } from "../ui/Panel";
 import { SearchBox } from "../ui/SearchBox";
 import { Segmented } from "../ui/Segmented";
 import { Switch } from "../ui/Switch";
-import { CustomService } from "./customServices";
+import {
+  CustomService,
+  exportCustomServicesJson,
+  importCustomServicesJson,
+} from "./customServices";
 import { CustomServiceModal } from "./CustomServiceModal";
 import { ExclusionPickerModal } from "./ExclusionPickerModal";
-import { categorizeProfiles, isEnabled, ProfileMode } from "./presetCatalog";
+import { categorizeProfiles, isEnabled, isGameTarget, ProfileMode } from "./presetCatalog";
 import { ProfileTile } from "./ProfileTile";
 import type { BypassModel } from "./useBypass";
 
@@ -42,15 +54,55 @@ function AutoSmartCard({
         <div className="auto-smart__body">
           <div className="auto-smart__head">
             <h3 className="auto-smart__title">Умный автоматический режим</h3>
-            <button
-              type="button"
-              className="btn btn--outline btn--xs"
-              onClick={onAddCustom}
-              title="Добавить свой сайт или сервис в автопроверку и обход"
-            >
-              <IconPlus size={12} />
-              <span>Добавить свой сайт</span>
-            </button>
+            <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
+              <button
+                type="button"
+                className="btn btn--outline btn--xs"
+                onClick={onAddCustom}
+                title="Добавить свой сайт или сервис в автопроверку и обход"
+              >
+                <IconPlus size={12} />
+                <span>Добавить свой сайт</span>
+              </button>
+              <button
+                type="button"
+                className="btn btn--ghost btn--xs"
+                onClick={exportCustomServicesJson}
+                title="Экспортировать свои сайты и домены в JSON файл"
+              >
+                <IconDownload size={12} />
+                <span>Экспорт</span>
+              </button>
+              <label
+                className="btn btn--ghost btn--xs"
+                title="Импортировать сайты и домены из JSON файла"
+                style={{ cursor: "pointer", display: "inline-flex", alignItems: "center", gap: "4px", margin: 0 }}
+              >
+                <IconUpload size={12} />
+                <span>Импорт</span>
+                <input
+                  type="file"
+                  accept=".json,application/json"
+                  style={{ display: "none" }}
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (file) {
+                      const reader = new FileReader();
+                      reader.onload = () => {
+                        const res = importCustomServicesJson(String(reader.result || ""));
+                        if (res.ok) {
+                          model.reloadCustomServices();
+                        } else {
+                          alert(`Ошибка импорта: ${res.error || "неизвестная ошибка"}`);
+                        }
+                      };
+                      reader.readAsText(file);
+                      e.target.value = "";
+                    }
+                  }}
+                />
+              </label>
+            </div>
           </div>
           <p className="auto-smart__desc">
             Движок автоматически проверяет блокировки при запуске, переключении режима и нажатии «Включить», а также контролирует доступность каждые {model.checkIntervalMinutes} мин. Для заблокированных сервисов подбирается лучший безопасный профиль из Топ-5 с наименьшим пингом и оптимальный чистый DNS, а работающие напрямую сайты пропускаются.
@@ -90,6 +142,23 @@ function AutoSmartCard({
               <Notice tone="ok">{model.autoNote}</Notice>
             </div>
           )}
+
+          <div className="auto-smart__option">
+            <div className="auto-smart__option-text">
+              <span className="auto-smart__option-label">
+                Игровой фильтр (защита онлайн-игр)
+              </span>
+              <span className="auto-smart__option-desc">
+                Полностью исключает онлайн-игры (Steam, Epic Games, Microsoft Store, Roblox, Valorant) и игровой трафик из обхода, сохраняя нулевой пинг и прямое соединение.
+              </span>
+            </div>
+            <Switch
+              on={model.excludeGames}
+              label="Игровой фильтр (защита онлайн-игр)"
+              onToggle={model.toggleExcludeGames}
+              disabled={model.busy || model.autoRunning}
+            />
+          </div>
 
           <div className="auto-smart__option">
             <div className="auto-smart__option-text">
@@ -242,6 +311,44 @@ function ProfileGrid({
           </button>
           <button
             type="button"
+            className="btn btn--ghost btn--sm"
+            onClick={exportCustomServicesJson}
+            title="Экспортировать свои сайты в JSON файл"
+          >
+            <IconDownload size={14} />
+            <span>Экспорт</span>
+          </button>
+          <label
+            className="btn btn--ghost btn--sm"
+            title="Импортировать сайты из JSON файла"
+            style={{ cursor: "pointer", display: "inline-flex", alignItems: "center", gap: "4px", margin: 0 }}
+          >
+            <IconUpload size={14} />
+            <span>Импорт</span>
+            <input
+              type="file"
+              accept=".json,application/json"
+              style={{ display: "none" }}
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) {
+                  const reader = new FileReader();
+                  reader.onload = () => {
+                    const res = importCustomServicesJson(String(reader.result || ""));
+                    if (res.ok) {
+                      model.reloadCustomServices();
+                    } else {
+                      alert(`Ошибка импорта: ${res.error || "неизвестная ошибка"}`);
+                    }
+                  };
+                  reader.readAsText(file);
+                  e.target.value = "";
+                }
+              }}
+            />
+          </label>
+          <button
+            type="button"
             className="btn btn--outline btn--sm"
             onClick={() => void model.runAutoPick()}
             disabled={locked || model.offline}
@@ -282,6 +389,7 @@ function ProfileGrid({
                   group={group}
                   enabled={isEnabled(group.target, model.enabledMap)}
                   disabled={locked}
+                  gameProtected={model.excludeGames && isGameTarget(group.target)}
                   actionsDisabled={actionsLocked}
                   onToggle={model.toggleGroup}
                   top5={model.getTop5(group.target, group.presets)}
@@ -335,15 +443,37 @@ export function ProfilesPanel({ model }: { model: BypassModel }) {
           : "Выборочный режим: точечный ручной выбор сервисов и профилей, остальной трафик идёт напрямую без задержек."
       }
       meta={
-        <Segmented<ProfileMode>
-          label="Режим"
-          value={model.effectiveMode}
-          onChange={model.chooseProfileMode}
-          options={[
-            { value: "auto", label: "Авто-подбор (Умный)" },
-            { value: "profiles", label: `Выборочно ${model.enabledTargets.length > 0 ? `(${model.enabledTargets.length})` : ""}`.trim(), disabled: model.running },
-          ]}
-        />
+        <div className="profiles-panel__controls">
+          <Segmented<ProfileMode>
+            label="Режим"
+            value={model.effectiveMode}
+            onChange={model.chooseProfileMode}
+            options={[
+              { value: "auto", label: "Авто-подбор (Умный)" },
+              {
+                value: "profiles",
+                label: `Выборочно ${model.enabledTargets.length > 0 ? `(${model.enabledTargets.length})` : ""}`.trim(),
+                disabled: model.running,
+              },
+            ]}
+          />
+          <button
+            type="button"
+            className={`btn-game-filter ${model.excludeGames ? "is-active" : ""}`}
+            onClick={model.toggleExcludeGames}
+            title={
+              model.excludeGames
+                ? "Игровой фильтр активен: игры (Steam, Epic Games, Microsoft Store и др.) и игровой трафик полностью идут напрямую без задержек"
+                : "Включить игровой фильтр: полностью исключить игры (Steam, Epic Games, Microsoft Store) и игровой трафик из обхода"
+            }
+          >
+            <IconGamepad size={14} />
+            <span>Игровой фильтр</span>
+            <span className="btn-game-filter__badge">
+              {model.excludeGames ? "ВКЛ" : "ВЫКЛ"}
+            </span>
+          </button>
+        </div>
       }
     >
       {model.effectiveMode !== "auto" && model.autoNote && (

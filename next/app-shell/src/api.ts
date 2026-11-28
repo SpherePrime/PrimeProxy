@@ -210,11 +210,17 @@ export async function startWs(
   names: string[],
   qnum: number,
   hostlistMode: HostlistMode,
+  gameFilter?: boolean,
 ): Promise<WsStartResult> {
   const response = await fetch(`${BASE}/api/ws/start`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ names, qnum, hostlist_mode: hostlistMode }),
+    body: JSON.stringify({
+      names,
+      qnum,
+      hostlist_mode: hostlistMode,
+      game_filter: Boolean(gameFilter),
+    }),
   });
   if (!response.ok) {
     let message = `сервер ответил ${response.status}`;

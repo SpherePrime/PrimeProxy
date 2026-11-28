@@ -1,12 +1,26 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { fetchCheckSites, fetchCheckStatus, SiteCheckResult } from "../../api";
 import { ALL_DOMAINS, CheckGroup } from "../../data/checkDomains";
+import { readCustomServices } from "../bypass/customServices";
 
 const MAX_POLLS = 120;
 
 export function useSiteCheck() {
+  const customDomains = useMemo(
+    () => readCustomServices().flatMap((s) => s.domains),
+    [],
+  );
+  const allAvailableDomains = useMemo(
+    () => Array.from(new Set([...ALL_DOMAINS, ...customDomains])),
+    [customDomains],
+  );
+
   const [checked, setChecked] = useState<Record<string, boolean>>(() =>
-    Object.fromEntries(ALL_DOMAINS.map((domain) => [domain, true])),
+    Object.fromEntries(
+      Array.from(new Set([...ALL_DOMAINS, ...readCustomServices().flatMap((s) => s.domains)])).map(
+        (domain) => [domain, true],
+      ),
+    ),
   );
   const [running, setRunning] = useState(false);
   const [finished, setFinished] = useState(false);
@@ -59,14 +73,14 @@ export function useSiteCheck() {
     });
   };
 
-  const selectedCount = ALL_DOMAINS.filter((domain) => checked[domain]).length;
-  const allSelected = selectedCount === ALL_DOMAINS.length;
+  const selectedCount = allAvailableDomains.filter((domain) => checked[domain]).length;
+  const allSelected = selectedCount === allAvailableDomains.length;
 
   const toggleAll = () =>
-    setChecked(Object.fromEntries(ALL_DOMAINS.map((domain) => [domain, !allSelected])));
+    setChecked(Object.fromEntries(allAvailableDomains.map((domain) => [domain, !allSelected])));
 
   async function run() {
-    const domains = ALL_DOMAINS.filter((domain) => checked[domain]);
+    const domains = allAvailableDomains.filter((domain) => checked[domain]);
     if (domains.length === 0) {
       setError("Отметьте хотя бы один домен");
       return;

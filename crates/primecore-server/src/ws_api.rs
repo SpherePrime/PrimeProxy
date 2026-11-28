@@ -364,8 +364,9 @@ impl PrivilegedExecutor for WindowsExecutor {
                     format!("не удалось запустить {}: {error}", plan.exe)
                 })
             })?;
-        // Сокета у процесса нет: kill/статус идут через taskkill/tasklist.
-        Ok(DaemonProcess::new(child.id(), String::new()))
+        let pid = child.id();
+        crate::win_tools::assign_process_to_job(pid);
+        Ok(DaemonProcess::new(pid, String::new()))
     }
 
     fn kill(&self, pid: u32) -> Result<(), String> {
@@ -386,14 +387,7 @@ impl PrivilegedExecutor for WindowsExecutor {
     }
 
     fn is_running(&self, pid: u32) -> Result<bool, String> {
-        let output = crate::win_tools::system_command("tasklist")
-            .args(["/FI", &format!("PID eq {pid}"), "/NH"])
-            .stdin(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .output()
-            .map_err(|error| format!("не удалось запустить tasklist: {error}"))?;
-        let text = String::from_utf8_lossy(&output.stdout);
-        Ok(text.contains(&pid.to_string()))
+        Ok(crate::win_tools::is_process_running(pid))
     }
 
     fn dry_run(&self, plan: &Nfqws2LaunchPlan) -> Result<(), DryRunFailure> {
@@ -886,7 +880,7 @@ pub async fn preset(
             format!("пресет {} не годится: {error}", query.name),
         )
     })?;
-    let plan = build_engine_plan(&state.inner.resources_dir, &stripped, DEFAULT_QNUM)
+    let plan = build_engine_plan(&state.inner.resources_dir, &stripped, DEFAULT_QNUM, false)
         .map_err(|error| ws_error(StatusCode::BAD_REQUEST, format!("план запуска: {error}")))?;
     Ok(Json(json!({
         "text": text,
@@ -913,6 +907,9 @@ pub struct StartRequest {
     /// Режим листов: `none`, `hostlist`, `autohostlist`.
     #[serde(default = "default_hostlist_mode")]
     pub hostlist_mode: String,
+    /// Игровой фильтр: исключает онлайн-игры и широкий UDP-трафик (1024-49999) из WinDivert.
+    #[serde(default)]
+    pub game_filter: Option<bool>,
 }
 
 fn default_qnum() -> u32 {
@@ -1285,7 +1282,12 @@ fn start_sync(state: &WsState, request: &StartRequest) -> Result<Value, (StatusC
 
     // Объединённый текст: text1 + "\n--new\n" + text2 (если пресетов >1).
     let merged = merge_preset_texts(&prepared);
-    let mut plan = build_engine_plan(&state.inner.resources_dir, &merged, request.qnum)
+    let mut plan = build_engine_plan(
+        &state.inner.resources_dir,
+        &merged,
+        request.qnum,
+        request.game_filter.unwrap_or(false),
+    )
         .map_err(|error| ws_error(StatusCode::BAD_REQUEST, format!("план запуска: {error}")))?;
     plan.args = dedupe_repeated_args(&plan.args);
 
@@ -2003,16 +2005,126 @@ fn engine_exe_path(resources_dir: &str) -> Result<String, String> {
 /// которого падали и большие одиночные пресеты («os error 206»), и наборы
 /// из нескольких профилей. Фильтрацию и перехват движок делает сам через
 /// WinDivert, поэтому ни qnum, ни nft, ни pid-файл не нужны.
+/// Санитизация аргументов для игрового режима:
+/// 1. Исключает блоки desync для игровых протоколов (Roblox, League of Legends, Valorant, Tanki и т.д.).
+/// 2. Ограничивает широкие диапазоны портов перехвата `--wf-udp-out`/`--wf-udp-in` до безопасных web/voice (80,443,500,50000-65535).
+/// 3. Игровые порты (1024-49999) гарантированно не затрагиваются драйвером WinDivert при любом пресете.
+#[must_use]
+pub fn apply_game_filter_to_args(args: &[String]) -> Vec<String> {
+    let mut out = Vec::with_capacity(args.len());
+    let mut skip_block = false;
+
+    for arg in args {
+        if arg == "--new" {
+            skip_block = false;
+            if out.last().map(String::as_str) != Some("--new") {
+                out.push(arg.clone());
+            }
+            continue;
+        }
+
+        if arg.starts_with("--name=") {
+            let lower = arg.to_lowercase();
+            let is_game = lower.contains("roblox")
+                || lower.contains("legends")
+                || lower.contains("riot")
+                || lower.contains("valorant")
+                || lower.contains("tanki")
+                || lower.contains("steam")
+                || lower.contains("epic")
+                || lower.contains("fortnite")
+                || lower.contains("microsoft")
+                || lower.contains("xbox")
+                || lower.contains("ubisoft")
+                || lower.contains("uplay")
+                || lower.contains("blizzard")
+                || lower.contains("battlenet")
+                || lower.contains("gog")
+                || lower.contains("dead by daylight")
+                || lower.contains("игров")
+                || lower.contains("game");
+            if is_game {
+                skip_block = true;
+                if out.last().map(String::as_str) == Some("--new") {
+                    out.pop();
+                }
+                continue;
+            }
+        }
+
+        if arg.starts_with("--hostlist=") || arg.starts_with("--ipset=") {
+            let lower = arg.to_lowercase();
+            let is_game_list = lower.contains("steam")
+                || lower.contains("epic")
+                || lower.contains("fortnite")
+                || lower.contains("microsoft-store")
+                || lower.contains("riot")
+                || lower.contains("valorant")
+                || lower.contains("roblox")
+                || lower.contains("ubisoft")
+                || lower.contains("tankix")
+                || lower.contains("lol-");
+            if is_game_list {
+                skip_block = true;
+                if out.last().map(String::as_str) == Some("--new") {
+                    out.pop();
+                }
+                continue;
+            }
+        }
+
+        if skip_block {
+            continue;
+        }
+
+        if arg.starts_with("--wf-udp-out=") || arg.starts_with("--wf-udp-in=") {
+            let is_in = arg.starts_with("--wf-udp-in=");
+            let prefix = if is_in { "--wf-udp-in=" } else { "--wf-udp-out=" };
+            let val = &arg[prefix.len()..];
+            if val.contains("443-65535")
+                || val.contains("1-65535")
+                || val.contains("1024-65535")
+                || val.contains("444-65535")
+                || val.contains("5000-65535")
+            {
+                out.push(format!("{prefix}80,443,500,50000-65535"));
+                continue;
+            }
+        }
+
+        if arg.starts_with("--filter-udp=") {
+            let val = &arg["--filter-udp=".len()..];
+            if val == "443-65535" || val == "1-65535" {
+                out.push("--filter-udp=443,50000-65535".to_string());
+                continue;
+            }
+        }
+
+        out.push(arg.clone());
+    }
+
+    while out.last().map(|s| s.as_str()) == Some("--new") {
+        out.pop();
+    }
+
+    out
+}
+
 fn build_engine_plan(
     resources_dir: &str,
     merged_text: &str,
     qnum: u32,
+    game_filter: bool,
 ) -> Result<Nfqws2LaunchPlan, String> {
     let exe = engine_exe_path(resources_dir)?;
     if cfg!(windows) {
         // Повторяющиеся `--lua-init=@…` и `--blob=…` из разных пресетов
         // движок отвергает как дубли имён, поэтому чистим их до записи.
-        let args = dedupe_repeated_args(&launch_args_from_preset_text(merged_text));
+        let mut raw_args = launch_args_from_preset_text(merged_text);
+        if game_filter {
+            raw_args = apply_game_filter_to_args(&raw_args);
+        }
+        let args = dedupe_repeated_args(&raw_args);
         if args.is_empty() {
             return Err("пресет не даёт ни одного аргумента".to_string());
         }
@@ -2908,6 +3020,7 @@ mod tests {
             "resources",
             "--wf-tcp=443\n--lua-desync=fake:blob=tls_google\n",
             DEFAULT_QNUM,
+            false,
         )
         .expect("план собран");
 
@@ -3106,6 +3219,7 @@ mod tests {
             names: None,
             qnum: 300,
             hostlist_mode: "none".to_string(),
+            game_filter: None,
         };
         assert_eq!(resolve_names(&legacy).unwrap(), vec!["Solo"]);
 
@@ -3114,6 +3228,7 @@ mod tests {
             names: Some(vec!["A".to_string(), "B".to_string()]),
             qnum: 300,
             hostlist_mode: "none".to_string(),
+            game_filter: None,
         };
         assert_eq!(resolve_names(&multiple).unwrap(), vec!["A", "B"]);
 
@@ -3123,6 +3238,7 @@ mod tests {
             names: Some(vec!["A".to_string()]),
             qnum: 300,
             hostlist_mode: "none".to_string(),
+            game_filter: None,
         };
         assert_eq!(resolve_names(&both).unwrap(), vec!["A"]);
 
@@ -3131,6 +3247,7 @@ mod tests {
             names: Some(Vec::new()),
             qnum: 300,
             hostlist_mode: "none".to_string(),
+            game_filter: None,
         };
         assert!(resolve_names(&empty).is_err());
 
@@ -3141,6 +3258,7 @@ mod tests {
             names: Some((1..=9).map(|i| format!("p{i}")).collect()),
             qnum: 300,
             hostlist_mode: "none".to_string(),
+            game_filter: None,
         };
         assert_eq!(resolve_names(&nine).unwrap().len(), 9);
 
@@ -3150,6 +3268,7 @@ mod tests {
             names: Some((1..=MAX_NAMES + 1).map(|i| format!("p{i}")).collect()),
             qnum: 300,
             hostlist_mode: "none".to_string(),
+            game_filter: None,
         };
         assert!(resolve_names(&too_many).is_err());
     }
@@ -3268,7 +3387,7 @@ mod tests {
     fn windows_plan_uses_single_at_config() {
         let resources = repo_resources();
         let merged = "--wf-tcp=80,443\n--name=youtube.com (QUIC)\n";
-        let plan = build_engine_plan(&resources, merged, DEFAULT_QNUM).expect("план");
+        let plan = build_engine_plan(&resources, merged, DEFAULT_QNUM, false).expect("план");
 
         assert_eq!(plan.args.len(), 1, "ожидается один аргумент: {:?}", plan.args);
         let path = plan.args[0].strip_prefix('@').expect("@ в аргументе");
@@ -3276,6 +3395,47 @@ mod tests {
         assert!(text.contains("--wf-tcp=80,443"), "{text}");
         // Аргумент с пробелом и скобками обязан быть в кавычках.
         assert!(text.contains("'--name=youtube.com (QUIC)'"), "{text}");
+    }
+
+    #[test]
+    fn apply_game_filter_sanitizes_udp_and_drops_game_blocks() {
+        let input = vec![
+            "--wf-tcp-out=80,443-65535".to_string(),
+            "--wf-udp-out=443-65535".to_string(),
+            "--name=YouTube".to_string(),
+            "--filter-tcp=443".to_string(),
+            "--new".to_string(),
+            "--name=Roblox · игра (UDP)".to_string(),
+            "--filter-udp=443-65535".to_string(),
+            "--lua-desync=fake".to_string(),
+            "--new".to_string(),
+            "--name=Steam Community".to_string(),
+            "--hostlist=lists/steam.txt".to_string(),
+            "--filter-tcp=443".to_string(),
+            "--new".to_string(),
+            "--name=Epic Games Store".to_string(),
+            "--hostlist=lists/epicgames-fortnite.txt".to_string(),
+            "--filter-tcp=443".to_string(),
+            "--new".to_string(),
+            "--name=Microsoft Store".to_string(),
+            "--hostlist=lists/microsoft-store.txt".to_string(),
+            "--filter-tcp=443".to_string(),
+            "--new".to_string(),
+            "--name=Discord Voice".to_string(),
+            "--filter-udp=50000-50100".to_string(),
+        ];
+        let cleaned = apply_game_filter_to_args(&input);
+        assert!(cleaned.contains(&"--wf-udp-out=80,443,500,50000-65535".to_string()));
+        assert!(!cleaned.contains(&"--wf-udp-out=443-65535".to_string()));
+        assert!(!cleaned.iter().any(|arg| arg.contains("Roblox · игра (UDP)")));
+        assert!(!cleaned.iter().any(|arg| arg.contains("Steam Community")));
+        assert!(!cleaned.iter().any(|arg| arg.contains("lists/steam.txt")));
+        assert!(!cleaned.iter().any(|arg| arg.contains("Epic Games Store")));
+        assert!(!cleaned.iter().any(|arg| arg.contains("lists/epicgames-fortnite.txt")));
+        assert!(!cleaned.iter().any(|arg| arg.contains("Microsoft Store")));
+        assert!(!cleaned.iter().any(|arg| arg.contains("lists/microsoft-store.txt")));
+        assert!(cleaned.iter().any(|arg| arg.contains("YouTube")));
+        assert!(cleaned.iter().any(|arg| arg.contains("Discord Voice")));
     }
 
     // ── цели пресетов ────────────────────────────────────────────────

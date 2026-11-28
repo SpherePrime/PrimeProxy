@@ -1,14 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { queryDns } from "../../api";
-import {
-  isElectronWarpAvailable,
-  settingsBridge,
-  warpBridge,
-  WarpMode,
-  WarpStatus,
-} from "../../electronBridge";
+import { readExcludeGames, saveExcludeGames } from "../bypass/presetCatalog";
+import { settingsBridge, WarpMode, WarpStatus } from "../../electronBridge";
 
 const SPLIT_DOMAINS_KEY = "primebypass_warp_split_domains";
+const WARP_MODE_KEY = "primebypass_warp_mode";
+const WARP_ENDPOINT_KEY = "primebypass_warp_endpoint";
 const PRIMECORE_BASE = import.meta.env.VITE_API || "http://127.0.0.1:7290";
 
 export interface WarpEndpointCandidate {
@@ -45,7 +42,7 @@ export interface WarpGeneratedConfig {
   error?: string;
 }
 
-export type AwgTunnelMode = "split" | "full" | "proxy";
+export type AwgTunnelMode = "split" | "proxy" | "full";
 
 export interface WarpTunnelTrace {
   ip?: string | null;
@@ -71,29 +68,27 @@ export interface WarpTunnelStatus {
   warp?: string | null;
   message?: string | null;
   error?: string | null;
+  last_error?: string | null;
 }
 
-const DEFAULT_AWG_DOMAINS =
-  "telegram.org, t.me, web.telegram.org, gemini.google.com, notion.so, linkedin.com";
-
-const MODE_TITLES: Record<WarpMode, string> = {
-  warp: "Трафик и DNS (UDP)",
-  "warp+doh": "Трафик и DNS (HTTPS)",
-  "warp+dot": "Трафик и DNS (TLS)",
-  proxy: "Локальный прокси",
-  tunnel_only: "Только трафик",
-  doh: "Только DNS (HTTPS)",
-  dot: "Только DNS (TLS)",
-  split: "Раздельный туннель",
-};
-
-const DEFAULT_SPLIT_DOMAINS = [
-  "gosuslugi.ru",
-  "sberbank.ru",
-  "vk.com",
-  "yandex.ru",
-  "ozon.ru",
-  "wildberries.ru",
+export const DEFAULT_WARP_DOMAINS: string[] = [
+  "telegram.org",
+  "t.me",
+  "web.telegram.org",
+  "gemini.google.com",
+  "notion.so",
+  "chatgpt.com",
+  "openai.com",
+  "claude.ai",
+  "anthropic.com",
+  "instagram.com",
+  "cdninstagram.com",
+  "facebook.com",
+  "fbcdn.net",
+  "x.com",
+  "twitter.com",
+  "twimg.com",
+  "linkedin.com",
 ];
 
 function readSavedSplitDomains(): string[] {
@@ -101,14 +96,14 @@ function readSavedSplitDomains(): string[] {
     const raw = localStorage.getItem(SPLIT_DOMAINS_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) {
+      if (Array.isArray(parsed) && parsed.length > 0) {
         return parsed
           .map((item) => String(item || "").trim())
           .filter((item) => item.length > 0 && !/\.exe$/i.test(item));
       }
     }
   } catch (_) {}
-  return DEFAULT_SPLIT_DOMAINS;
+  return DEFAULT_WARP_DOMAINS;
 }
 
 function writeSavedSplitDomains(domains: string[]) {
@@ -117,165 +112,43 @@ function writeSavedSplitDomains(domains: string[]) {
   } catch (_) {}
 }
 
+function readSavedMode(): AwgTunnelMode {
+  try {
+    const m = localStorage.getItem(WARP_MODE_KEY);
+    if (m === "full" || m === "proxy" || m === "split") return m;
+  } catch (_) {}
+  return "split";
+}
+
+function readSavedEndpoint(): string {
+  try {
+    return localStorage.getItem(WARP_ENDPOINT_KEY) || "auto";
+  } catch (_) {}
+  return "auto";
+}
+
 export function useCloudflareWarp() {
-  const [status, setStatus] = useState<WarpStatus | null>(null);
+  const [awgTunnel, setAwgTunnel] = useState<WarpTunnelStatus | null>(null);
+  const [awgBusy, setAwgBusy] = useState(false);
+  const [awgMode, setAwgModeState] = useState<AwgTunnelMode>(readSavedMode);
+  const [splitDomains, setSplitDomains] = useState<string[]>(readSavedSplitDomains);
+  const [selectedEndpoint, setSelectedEndpointState] = useState<string>(readSavedEndpoint);
+  const [gameFilter, setGameFilter] = useState<boolean>(readExcludeGames);
+  const [awgTrace, setAwgTrace] = useState<WarpTunnelTrace | null>(null);
   const [loading, setLoading] = useState(true);
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [latencyMs, setLatencyMs] = useState<number | null>(null);
   const [uptimeSeconds, setUptimeSeconds] = useState(0);
-  const [splitDomains, setSplitDomains] = useState<string[]>(readSavedSplitDomains);
-  const [installing, setInstalling] = useState(false);
-  const [installProgress, setInstallProgress] = useState<{
-    stage: string;
-    percent: number;
-    label: string;
-  } | null>(null);
 
   const [scanningEndpoints, setScanningEndpoints] = useState(false);
   const [scannedEndpoints, setScannedEndpoints] = useState<WarpEndpointCandidate[]>([]);
   const [bestEndpoint, setBestEndpoint] = useState<WarpBestEndpoint | null>(null);
+
   const [generatingConfig, setGeneratingConfig] = useState(false);
   const [generatedConfig, setGeneratedConfig] = useState<WarpGeneratedConfig | null>(null);
 
-  const [awgTunnel, setAwgTunnel] = useState<WarpTunnelStatus | null>(null);
-  const [awgBusy, setAwgBusy] = useState(false);
-  const [awgMode, setAwgMode] = useState<AwgTunnelMode>("split");
-  const [awgDomains, setAwgDomains] = useState<string>(DEFAULT_AWG_DOMAINS);
-  const [awgTrace, setAwgTrace] = useState<WarpTunnelTrace | null>(null);
-
-  const bridge = useMemo(() => warpBridge(), []);
   const connectTimestampRef = useRef<number | null>(null);
-  const splitEditedRef = useRef(false);
-
-  const syncTiming = useCallback((s: WarpStatus) => {
-    if (s.connected && !connectTimestampRef.current) {
-      connectTimestampRef.current = Date.now();
-    } else if (!s.connected) {
-      connectTimestampRef.current = null;
-      setUptimeSeconds(0);
-    }
-  }, []);
-
-  const refresh = useCallback(
-    async (options?: { skipTrace?: boolean }) => {
-      try {
-        const s = await bridge.status(options);
-        if (!isElectronWarpAvailable() || !s.installed) {
-          const savedMode = localStorage.getItem("primebypass_warp_mode") as WarpMode | null;
-          if (savedMode && s && !s.installed) {
-            s.mode = savedMode;
-          }
-        } else if (s.mode) {
-          try {
-            localStorage.setItem("primebypass_warp_mode", s.mode);
-          } catch (_) {}
-        }
-
-        if (!splitEditedRef.current && s.installed && Array.isArray(s.splitHosts) && s.splitHosts.length > 0) {
-          setSplitDomains(s.splitHosts);
-          writeSavedSplitDomains(s.splitHosts);
-        }
-
-        setStatus((prev) => ({
-          ...s,
-          trace: s.trace ?? prev?.trace,
-          proxyTrace:
-            s.proxyTrace ?? (s.mode === "proxy" && s.connected ? prev?.proxyTrace : undefined),
-        }));
-        syncTiming(s);
-      } catch (e) {
-        setError(String((e as Error).message));
-      } finally {
-        setLoading(false);
-      }
-    },
-    [bridge, syncTiming],
-  );
-
-  useEffect(() => {
-    if (bridge.onInstallProgress) {
-      return bridge.onInstallProgress((state) => {
-        setInstallProgress(state);
-      });
-    }
-  }, [bridge]);
-
-  useEffect(() => {
-    if (!bridge.onStatusChanged) return;
-    return bridge.onStatusChanged((next) => {
-      setStatus((prev) => ({
-        ...(prev || { installed: true, connected: false, mode: "proxy", proxyPort: 40000 }),
-        ...next,
-        trace: next.trace ?? prev?.trace,
-        proxyTrace:
-          next.proxyTrace ??
-          (next.mode === "proxy" && next.connected ? prev?.proxyTrace : undefined),
-      }));
-      syncTiming(next);
-    });
-  }, [bridge, syncTiming]);
-
-  const installWarp = useCallback(async () => {
-    if (!bridge.install) return;
-    setInstalling(true);
-    setError(null);
-    setNotice(null);
-    setInstallProgress({ stage: "download", percent: 0, label: "Подготовка к скачиванию..." });
-    try {
-      const res = await bridge.install();
-      if (!res.ok) {
-        setError(res.error || "Ошибка при установке Cloudflare WARP.");
-      } else {
-        setNotice("Cloudflare WARP успешно установлен и подключён!");
-        await refresh({ skipTrace: true });
-        void refresh();
-      }
-    } catch (e) {
-      setError(String((e as Error).message));
-    } finally {
-      setInstalling(false);
-      setInstallProgress(null);
-    }
-  }, [bridge, refresh]);
-
-  const probeLatency = useCallback(async () => {
-    try {
-      const res = await queryDns("cloudflare.com", "1.1.1.1");
-      if (res.ok && typeof res.ms === "number") {
-        setLatencyMs(res.ms);
-      }
-    } catch {
-      // ignore
-    }
-  }, []);
-
-  const refreshAwgTunnel = useCallback(async () => {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 2500);
-    try {
-      const response = await fetch(`${PRIMECORE_BASE}/api/warp/tunnel/status`, {
-        signal: controller.signal,
-      });
-      if (!response.ok) return null;
-      const data = (await response.json()) as WarpTunnelStatus;
-      setAwgTunnel(data);
-      if (data.trace) {
-        setAwgTrace(data.trace);
-      } else if (data.ip || data.colo || data.warp) {
-        setAwgTrace({ ip: data.ip, colo: data.colo, warp: data.warp });
-      } else if (!data.running) {
-        setAwgTrace(null);
-      }
-      return data;
-    } catch {
-      setAwgTunnel(null);
-      return null;
-    } finally {
-      clearTimeout(timeout);
-    }
-  }, []);
 
   const fetchRustTrace = useCallback(async (proxyPort?: number) => {
     const controller = new AbortController();
@@ -303,6 +176,9 @@ export function useCloudflareWarp() {
         latency_ms: typeof data.latency_ms === "number" ? data.latency_ms : null,
       };
       setAwgTrace(traceObj);
+      if (typeof traceObj.latency_ms === "number") {
+        setLatencyMs(traceObj.latency_ms);
+      }
       return traceObj;
     } catch {
       return null;
@@ -311,77 +187,120 @@ export function useCloudflareWarp() {
     }
   }, []);
 
-  const startAwgTunnel = useCallback(async () => {
-    setAwgBusy(true);
-    setError(null);
-    setNotice(null);
+  const refreshAwgTunnel = useCallback(async () => {
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 30000);
+    const timeout = setTimeout(() => controller.abort(), 2500);
     try {
-      const domainsList = awgDomains
-        .split(/[\s,;]+/)
-        .map((item) => item.trim())
-        .filter(Boolean);
-      const response = await fetch(`${PRIMECORE_BASE}/api/warp/tunnel/start`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          mode: awgMode,
-          domains: domainsList,
-          proxy_port: 40000,
-        }),
+      const response = await fetch(`${PRIMECORE_BASE}/api/warp/tunnel/status`, {
         signal: controller.signal,
       });
-      let data: WarpTunnelStatus | null = null;
-      try {
-        data = (await response.json()) as WarpTunnelStatus;
-      } catch {
-        data = null;
+      if (!response.ok) return null;
+      const data = (await response.json()) as WarpTunnelStatus;
+      setAwgTunnel(data);
+      if (data.trace) {
+        setAwgTrace(data.trace);
+        if (typeof data.trace.latency_ms === "number") {
+          setLatencyMs(data.trace.latency_ms);
+        }
+      } else if (data.ip || data.colo || data.warp) {
+        setAwgTrace((prev) => ({
+          ip: data.ip || prev?.ip || null,
+          colo: data.colo || prev?.colo || null,
+          warp: data.warp || prev?.warp || null,
+          loc: prev?.loc || null,
+          latency_ms: prev?.latency_ms || null,
+        }));
+      } else if (!data.running) {
+        setAwgTrace(null);
       }
-      if (!response.ok || data?.ok === false) {
-        throw new Error(data?.error || `ядро ответило HTTP ${response.status}`);
+      if (data.running && !connectTimestampRef.current) {
+        connectTimestampRef.current = Date.now();
+      } else if (!data.running) {
+        connectTimestampRef.current = null;
+        setUptimeSeconds(0);
       }
-      const nextTunnel = (await refreshAwgTunnel()) || data;
-      const liveTrace =
-        awgMode === "proxy" || awgMode === "split"
-          ? await fetchRustTrace(40000)
-          : await fetchRustTrace();
-      if (awgMode === "full") {
-        void refresh();
-      } else if ((awgMode === "proxy" || awgMode === "split") && liveTrace) {
-        setStatus((prev) =>
-          prev
-            ? {
-                ...prev,
-                proxyTrace: {
-                  ip: liveTrace.ip || undefined,
-                  colo: liveTrace.colo || undefined,
-                  warp: liveTrace.warp || undefined,
-                  loc: liveTrace.loc || undefined,
-                  latency_ms: liveTrace.latency_ms ?? undefined,
-                  via_proxy: true,
-                  ok: true,
-                },
-              }
-            : prev,
-        );
-      }
-      const endpointText = nextTunnel?.endpoint || data?.endpoint || "";
-      const coloText = liveTrace?.colo || nextTunnel?.colo || nextTunnel?.trace?.colo || "";
-      const warpText = liveTrace?.warp || nextTunnel?.warp || nextTunnel?.trace?.warp || "";
-      setNotice(
-        `Туннель AmneziaWG WARP подключён${endpointText ? ` (${endpointText})` : ""}${
-          coloText ? ` · узел ${coloText}` : ""
-        }${warpText ? ` · WARP: ${String(warpText).toUpperCase()}` : ""}.`,
-      );
-    } catch (e) {
-      const msg = (e as Error).name === "AbortError" ? "превышен таймаут запуска" : (e as Error).message;
-      setError(`Не удалось запустить встроенный туннель AmneziaWG WARP: ${msg}`);
+      return data;
+    } catch {
+      return null;
     } finally {
       clearTimeout(timeout);
-      setAwgBusy(false);
+      setLoading(false);
     }
-  }, [awgMode, awgDomains, refreshAwgTunnel, fetchRustTrace, refresh]);
+  }, []);
+
+  const startAwgTunnel = useCallback(
+    async (
+      overrideMode?: AwgTunnelMode,
+      overrideEndpoint?: string,
+      overrideGameFilter?: boolean,
+    ) => {
+      setAwgBusy(true);
+      setError(null);
+      setNotice(null);
+      const targetMode = overrideMode || awgMode;
+      const endpointVal = overrideEndpoint !== undefined ? overrideEndpoint : selectedEndpoint;
+      const endpointParam = endpointVal && endpointVal !== "auto" ? endpointVal : undefined;
+      const gfVal = overrideGameFilter !== undefined ? overrideGameFilter : gameFilter;
+
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 35000);
+      try {
+        const domainsList =
+          splitDomains.length > 0
+            ? splitDomains
+            : DEFAULT_WARP_DOMAINS;
+
+        const response = await fetch(`${PRIMECORE_BASE}/api/warp/tunnel/start`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            mode: targetMode,
+            domains: domainsList,
+            proxy_port: 40000,
+            endpoint: endpointParam,
+            game_filter: Boolean(gfVal),
+          }),
+          signal: controller.signal,
+        });
+
+        let data: WarpTunnelStatus | null = null;
+        try {
+          data = (await response.json()) as WarpTunnelStatus;
+        } catch {
+          data = null;
+        }
+
+        if (!response.ok || data?.ok === false) {
+          throw new Error(data?.error || data?.last_error || `HTTP ${response.status}`);
+        }
+
+        connectTimestampRef.current = Date.now();
+        await refreshAwgTunnel();
+        void fetchRustTrace(40000);
+
+        const epLabel = data?.endpoint || endpointVal || "Cloudflare";
+        setNotice(
+          `Встроенный Cloudflare WARP успешно подключён (${
+            targetMode === "split"
+              ? "Раздельный туннель"
+              : targetMode === "proxy"
+                ? "SOCKS5 127.0.0.1:40000"
+                : "Полный туннель"
+          }) · ${epLabel}.`,
+        );
+      } catch (e) {
+        const msg =
+          (e as Error).name === "AbortError"
+            ? "превышен таймаут подключения"
+            : (e as Error).message;
+        setError(`Не удалось подключить встроенный туннель WARP: ${msg}`);
+      } finally {
+        clearTimeout(timeout);
+        setAwgBusy(false);
+      }
+    },
+    [awgMode, selectedEndpoint, splitDomains, refreshAwgTunnel, fetchRustTrace],
+  );
 
   const stopAwgTunnel = useCallback(async () => {
     setAwgBusy(true);
@@ -394,442 +313,297 @@ export function useCloudflareWarp() {
         method: "POST",
         signal: controller.signal,
       });
-      let data: { ok?: boolean; error?: string } | null = null;
-      try {
-        data = (await response.json()) as { ok?: boolean; error?: string };
-      } catch {
-        data = null;
+      if (!response.ok) {
+        throw new Error(`сервер ответил HTTP ${response.status}`);
       }
-      if (!response.ok || data?.ok === false) {
-        throw new Error(data?.error || `ядро ответило HTTP ${response.status}`);
-      }
+      await refreshAwgTunnel();
       setAwgTrace(null);
-      await refreshAwgTunnel();
-      setNotice("Встроенный туннель AmneziaWG WARP остановлен.");
+      connectTimestampRef.current = null;
+      setUptimeSeconds(0);
+      setNotice("Встроенный Cloudflare WARP отключён.");
     } catch (e) {
-      const msg = (e as Error).name === "AbortError" ? "превышен таймаут остановки" : (e as Error).message;
-      setError(`Не удалось остановить встроенный туннель AmneziaWG WARP: ${msg}`);
+      const msg =
+        (e as Error).name === "AbortError"
+          ? "превышен таймаут остановки"
+          : (e as Error).message;
+      setError(`Не удалось остановить встроенный туннель WARP: ${msg}`);
     } finally {
       clearTimeout(timeout);
       setAwgBusy(false);
     }
   }, [refreshAwgTunnel]);
-
-  const installAwgCore = useCallback(async () => {
-    setAwgBusy(true);
-    setError(null);
-    setNotice(null);
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 60000);
-    try {
-      const response = await fetch(`${PRIMECORE_BASE}/api/warp/tunnel/install-core`, {
-        method: "POST",
-        signal: controller.signal,
-      });
-      let data: WarpTunnelStatus | null = null;
-      try {
-        data = (await response.json()) as WarpTunnelStatus;
-      } catch {
-        data = null;
-      }
-      if (!response.ok || data?.ok === false) {
-        throw new Error(data?.error || `ядро ответило HTTP ${response.status}`);
-      }
-      await refreshAwgTunnel();
-      setNotice(data?.message || "Ядро sing-box-lx установлено и готово к работе.");
-    } catch (e) {
-      const msg = (e as Error).name === "AbortError" ? "превышен таймаут установки ядра" : (e as Error).message;
-      setError(`Не удалось установить ядро sing-box-lx: ${msg}`);
-    } finally {
-      clearTimeout(timeout);
-      setAwgBusy(false);
-    }
-  }, [refreshAwgTunnel]);
-
-  useEffect(() => {
-    void refresh();
-    void refreshAwgTunnel();
-    void probeLatency();
-    const timer = setInterval(() => {
-      void refresh();
-      void refreshAwgTunnel();
-      void probeLatency();
-    }, 4000);
-    return () => clearInterval(timer);
-  }, [refresh, refreshAwgTunnel, probeLatency]);
-
-  useEffect(() => {
-    if (!status?.connected) return;
-    const interval = setInterval(() => {
-      if (connectTimestampRef.current) {
-        setUptimeSeconds(Math.floor((Date.now() - connectTimestampRef.current) / 1000));
-      }
-    }, 1000);
-    return () => clearInterval(interval);
-  }, [status?.connected]);
-
-  const connect = useCallback(async () => {
-    setBusy(true);
-    setError(null);
-    setNotice(null);
-    try {
-      const res = await bridge.connect();
-      if (!res.ok) {
-        setError(res.error ? `Ошибка подключения: ${res.error}` : "Не удалось подключить Cloudflare WARP.");
-      } else {
-        setNotice("Cloudflare WARP подключён.");
-        connectTimestampRef.current = Date.now();
-      }
-      await refresh({ skipTrace: true });
-      void refresh();
-    } catch (e) {
-      setError(String((e as Error).message));
-    } finally {
-      setBusy(false);
-    }
-  }, [bridge, refresh]);
-
-  const disconnect = useCallback(async () => {
-    setBusy(true);
-    setError(null);
-    setNotice(null);
-    try {
-      const res = await bridge.disconnect();
-      if (!res.ok) {
-        setError(res.error ? `Ошибка отключения: ${res.error}` : "Не удалось отключить Cloudflare WARP.");
-      } else {
-        setNotice("Cloudflare WARP отключён.");
-        connectTimestampRef.current = null;
-        setUptimeSeconds(0);
-      }
-      await refresh({ skipTrace: true });
-      void refresh();
-    } catch (e) {
-      setError(String((e as Error).message));
-    } finally {
-      setBusy(false);
-    }
-  }, [bridge, refresh]);
 
   const toggle = useCallback(async () => {
-    if (status?.connected || status?.connecting) {
-      await disconnect();
+    if (awgTunnel?.running || awgBusy) {
+      await stopAwgTunnel();
     } else {
-      await connect();
+      await startAwgTunnel();
     }
-  }, [status?.connected, status?.connecting, connect, disconnect]);
+  }, [awgTunnel?.running, awgBusy, stopAwgTunnel, startAwgTunnel]);
 
-  const setMode = useCallback(
-    async (mode: WarpMode) => {
-      setBusy(true);
-      setError(null);
-      setNotice(null);
+  const setAwgMode = useCallback(
+    (mode: AwgTunnelMode) => {
+      setAwgModeState(mode);
       try {
-        const res = await bridge.setMode(mode);
-        if (!res.ok) {
-          setError(
-            res.error ? `Не удалось сменить режим: ${res.error}` : "Не удалось сменить режим Cloudflare WARP.",
-          );
-          return;
-        }
-
-        try {
-          localStorage.setItem("primebypass_warp_mode", mode);
-        } catch (_) {}
-        settingsBridge().save({ warpMode: mode }).catch(() => undefined);
-
-        if (mode === "split" && bridge.setSplitTunnel) {
-          const splitRes = await bridge.setSplitTunnel({
-            enabled: true,
-            domains: splitDomains,
-            mode: "exclude",
-          });
-          if (!splitRes.ok) {
-            setError(splitRes.error || "Режим включён, но список исключений не применён.");
-          } else {
-            splitEditedRef.current = false;
-            setNotice(`Режим изменён на: ${MODE_TITLES[mode] || mode}`);
-          }
-        } else {
-          setNotice(`Режим изменён на: ${MODE_TITLES[mode] || mode}`);
-        }
-
-        await refresh({ skipTrace: true });
-        void refresh();
-      } catch (e) {
-        setError(String((e as Error).message));
-      } finally {
-        setBusy(false);
+        localStorage.setItem(WARP_MODE_KEY, mode);
+      } catch (_) {}
+      if (awgTunnel?.running) {
+        void startAwgTunnel(mode);
       }
     },
-    [bridge, refresh, splitDomains],
-  );
-
-  const setProtocol = useCallback(
-    async (protocol: "MASQUE" | "WireGuard") => {
-      if (!bridge.setProtocol) return;
-      setBusy(true);
-      setError(null);
-      setNotice(null);
-      try {
-        const res = await bridge.setProtocol(protocol);
-        if (!res.ok) {
-          setError(res.error || `Не удалось переключить протокол на ${protocol}.`);
-        } else {
-          setNotice(`Протокол туннеля переключён на ${protocol}.`);
-          await refresh({ skipTrace: true });
-        }
-      } catch (e) {
-        setError(String((e as Error).message));
-      } finally {
-        setBusy(false);
-      }
-    },
-    [bridge, refresh],
+    [awgTunnel?.running, startAwgTunnel],
   );
 
   const setEndpoint = useCallback(
     async (endpoint: string) => {
-      if (!bridge.setEndpoint) return;
-      setBusy(true);
-      setError(null);
-      setNotice(null);
+      setSelectedEndpointState(endpoint);
       try {
-        const res = await bridge.setEndpoint(endpoint);
-        if (!res.ok) {
-          setError(res.error || "Не удалось обновить узел подключения WARP.");
-        } else {
-          const isAuto = !endpoint.trim() || /^(auto|reset|default|none)$/i.test(endpoint.trim());
-          setNotice(
-            isAuto
-              ? "Узел подключения сброшен в режим «Авто»."
-              : `Узел подключения WARP установлен: ${endpoint.trim()}`,
-          );
-          await refresh({ skipTrace: true });
-        }
-      } catch (e) {
-        setError(String((e as Error).message));
-      } finally {
-        setBusy(false);
+        localStorage.setItem(WARP_ENDPOINT_KEY, endpoint);
+      } catch (_) {}
+      if (awgTunnel?.running) {
+        await startAwgTunnel(undefined, endpoint);
       }
     },
-    [bridge, refresh],
+    [awgTunnel?.running, startAwgTunnel],
   );
+
+  const addSplitDomain = useCallback(
+    (domain: string): boolean => {
+      const clean = domain.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "");
+      if (!clean) return false;
+      if (splitDomains.includes(clean)) return false;
+      const next = [...splitDomains, clean];
+      setSplitDomains(next);
+      writeSavedSplitDomains(next);
+      if (awgTunnel?.running && awgMode === "split") {
+        void startAwgTunnel();
+      }
+      return true;
+    },
+    [splitDomains, awgTunnel?.running, awgMode, startAwgTunnel],
+  );
+
+  const removeSplitDomain = useCallback(
+    (domain: string) => {
+      const next = splitDomains.filter((d) => d !== domain);
+      setSplitDomains(next);
+      writeSavedSplitDomains(next);
+      if (awgTunnel?.running && awgMode === "split") {
+        void startAwgTunnel();
+      }
+    },
+    [splitDomains, awgTunnel?.running, awgMode, startAwgTunnel],
+  );
+
+  const toggleGameFilter = useCallback(() => {
+    setGameFilter((prev) => {
+      const next = !prev;
+      saveExcludeGames(next);
+      void settingsBridge().save({ excludeGames: next });
+      window.dispatchEvent(
+        new CustomEvent("pp:settings-changed", { detail: { excludeGames: next } }),
+      );
+      if (next) {
+        setNotice(
+          "Игровой режим включён: онлайн-игры (Steam, Epic, MS Store) и широкий UDP-трафик идут напрямую без WARP.",
+        );
+      } else {
+        setNotice("Игровой режим выключен: стандартная маршрутизация WARP.");
+      }
+      if (awgTunnel?.running) {
+        void startAwgTunnel(undefined, undefined, next);
+      }
+      return next;
+    });
+  }, [awgTunnel?.running, startAwgTunnel]);
+
+  useEffect(() => {
+    const handleSettingsChanged = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail;
+      if (detail && typeof detail.excludeGames === "boolean") {
+        setGameFilter(detail.excludeGames);
+      }
+    };
+    window.addEventListener("pp:settings-changed", handleSettingsChanged);
+    return () => window.removeEventListener("pp:settings-changed", handleSettingsChanged);
+  }, []);
+
+  const resetSplitDefaults = useCallback(() => {
+    setSplitDomains(DEFAULT_WARP_DOMAINS);
+    writeSavedSplitDomains(DEFAULT_WARP_DOMAINS);
+    if (awgTunnel?.running && awgMode === "split") {
+      void startAwgTunnel();
+    }
+  }, [awgTunnel?.running, awgMode, startAwgTunnel]);
 
   const scanEndpoints = useCallback(async () => {
     setScanningEndpoints(true);
     setError(null);
     setNotice(null);
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 18000);
+    const timeout = setTimeout(() => controller.abort(), 12000);
     try {
       const response = await fetch(`${PRIMECORE_BASE}/api/warp/scan-endpoints`, {
         method: "POST",
         signal: controller.signal,
       });
-      if (!response.ok) {
-        throw new Error(`ядро ответило HTTP ${response.status}`);
-      }
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const data = (await response.json()) as WarpScanResponse;
-      const results = Array.isArray(data.results) ? data.results : [];
-      const best = data.best || null;
-      setScannedEndpoints(results);
-      setBestEndpoint(best);
-      const reachableCount = results.filter((r) => r.reachable).length;
-      if (best) {
+      setScannedEndpoints(data.results || []);
+      setBestEndpoint(data.best || null);
+      if (data.best) {
         setNotice(
-          `Найдено доступных узлов: ${reachableCount} из ${results.length}. Лучший узел: ${best.endpoint}${
-            best.latency_ms ? ` (${best.latency_ms} мс)` : ""
-          }.`,
+          `Сканирование завершено: лучший узел ${data.best.endpoint} (${data.best.latency_ms ?? "—"} мс).`,
         );
-      } else {
-        setError("Не удалось найти доступные узлы WARP — проверьте интернет-соединение.");
       }
     } catch (e) {
-      const msg = (e as Error).name === "AbortError" ? "превышен таймаут сканирования" : (e as Error).message;
-      setError(`Не удалось просканировать узлы через ядро PrimeProxy: ${msg}`);
+      setError(`Ошибка сканирования узлов WARP: ${(e as Error).message}`);
     } finally {
       clearTimeout(timeout);
       setScanningEndpoints(false);
     }
   }, []);
 
-  const generateConfig = useCallback(
-    async (endpointOverride?: string) => {
-      setGeneratingConfig(true);
-      setError(null);
-      setNotice(null);
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 20000);
-      try {
-        const chosenEndpoint =
-          endpointOverride?.trim() ||
-          status?.endpoint ||
-          bestEndpoint?.endpoint ||
-          undefined;
-        const response = await fetch(`${PRIMECORE_BASE}/api/warp/generate-config`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(chosenEndpoint ? { endpoint: chosenEndpoint } : {}),
-          signal: controller.signal,
-        });
-        let data: Partial<WarpGeneratedConfig> | null = null;
-        try {
-          data = (await response.json()) as WarpGeneratedConfig;
-        } catch {
-          data = null;
-        }
-        if (!response.ok || !data?.ok) {
-          throw new Error(data?.error || `ядро ответило HTTP ${response.status}`);
-        }
-        const fullData = data as WarpGeneratedConfig;
-        setGeneratedConfig(fullData);
-        setNotice(`Резервная конфигурация WARP / AmneziaWG создана для узла ${fullData.endpoint}.`);
-      } catch (e) {
-        const msg = (e as Error).name === "AbortError" ? "превышен таймаут генерации" : (e as Error).message;
-        setError(`Не удалось сгенерировать конфиг WARP / AmneziaWG: ${msg}`);
-      } finally {
-        clearTimeout(timeout);
-        setGeneratingConfig(false);
-      }
-    },
-    [status?.endpoint, bestEndpoint?.endpoint],
-  );
-
-  const addSplitDomain = useCallback((domain: string): boolean => {
-    const trimmed = domain.trim();
-    if (!trimmed) return false;
-
-    if (/\.exe$/i.test(trimmed)) {
-      setError(
-        "Клиент Cloudflare WARP не поддерживает фильтрацию по .exe-файлам. Укажите домен (например, vk.com) или IP/CIDR, либо используйте режим «Локальный прокси» для отдельных программ.",
-      );
-      return false;
-    }
-
-    const normalized = trimmed
-      .replace(/^https?:\/\//i, "")
-      .split("/")[0]
-      .replace(/\.+$/, "")
-      .toLowerCase();
-
-    if (!normalized) return false;
-
-    setError(null);
-    splitEditedRef.current = true;
-    setSplitDomains((prev) => {
-      if (prev.includes(normalized)) return prev;
-      const next = [...prev, normalized];
-      writeSavedSplitDomains(next);
-      return next;
-    });
-    return true;
-  }, []);
-
-  const removeSplitDomain = useCallback((domain: string) => {
-    splitEditedRef.current = true;
-    setSplitDomains((prev) => {
-      const next = prev.filter((d) => d !== domain);
-      writeSavedSplitDomains(next);
-      return next;
-    });
-  }, []);
-
-  const syncSplitTunnel = useCallback(async () => {
-    if (!bridge.setSplitTunnel) return;
-    setBusy(true);
+  const generateConfig = useCallback(async () => {
+    setGeneratingConfig(true);
     setError(null);
     setNotice(null);
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 15000);
     try {
-      const res = await bridge.setSplitTunnel({
-        enabled: true,
-        domains: splitDomains,
-        mode: "exclude",
+      const response = await fetch(`${PRIMECORE_BASE}/api/warp/generate-config`, {
+        method: "POST",
+        signal: controller.signal,
       });
-      if (!res.ok) {
-        setError(res.error || "Не удалось применить список разделённого туннелирования.");
-      } else if (res.rejected && res.rejected.length > 0) {
-        setError(res.rejected[0].reason);
-        setNotice(`Применено правил: ${res.applied?.length ?? 0}`);
-        splitEditedRef.current = false;
-        await refresh({ skipTrace: true });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const data = (await response.json()) as WarpGeneratedConfig;
+      setGeneratedConfig(data);
+      if (data.ok) {
+        setNotice("Конфигурация AmneziaWG / WireGuard успешно сгенерирована через Curve25519.");
       } else {
-        setNotice(`Список исключений применён (${res.applied?.length ?? splitDomains.length}).`);
-        splitEditedRef.current = false;
-        await refresh({ skipTrace: true });
+        setError(data.error || "Не удалось сгенерировать конфигурацию.");
       }
     } catch (e) {
-      setError(`Ошибка применения списка: ${(e as Error).message}`);
+      setError(`Ошибка генерации конфигурации WARP: ${(e as Error).message}`);
     } finally {
-      setBusy(false);
+      clearTimeout(timeout);
+      setGeneratingConfig(false);
     }
-  }, [bridge, splitDomains, refresh]);
+  }, []);
 
-  const openDownload = useCallback(async () => {
-    await bridge.openDownload();
-  }, [bridge]);
-
-  const register = useCallback(async () => {
-    setBusy(true);
-    setError(null);
-    setNotice(null);
+  const probeLatency = useCallback(async () => {
     try {
-      const res = await bridge.register();
-      if (!res.ok) {
-        setError(res.error || "Не удалось зарегистрировать клиент Cloudflare WARP.");
-      } else {
-        setNotice("Успешная перерегистрация клиента Cloudflare WARP.");
-        await refresh({ skipTrace: true });
+      const res = await queryDns("cloudflare.com", "1.1.1.1");
+      if (res.ok && typeof res.ms === "number") {
+        setLatencyMs((prev) => prev ?? res.ms);
       }
-    } catch (e) {
-      setError(String((e as Error).message));
-    } finally {
-      setBusy(false);
+    } catch {
+      // ignore
     }
-  }, [bridge, refresh]);
+  }, []);
+
+  useEffect(() => {
+    void refreshAwgTunnel();
+    void probeLatency();
+    const timer = setInterval(() => {
+      void refreshAwgTunnel();
+      void probeLatency();
+    }, 4000);
+    return () => clearInterval(timer);
+  }, [refreshAwgTunnel, probeLatency]);
+
+  useEffect(() => {
+    if (!awgTunnel?.running) return;
+    const interval = setInterval(() => {
+      if (connectTimestampRef.current) {
+        setUptimeSeconds(Math.floor((Date.now() - connectTimestampRef.current) / 1000));
+      }
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [awgTunnel?.running]);
+
+  const isConnected = Boolean(awgTunnel?.running);
+  const isConnecting = Boolean(awgBusy && !isConnected);
+
+  const status: WarpStatus = useMemo(
+    () => ({
+      installed: true,
+      connected: isConnected,
+      connecting: isConnecting,
+      mode: (awgMode === "proxy" ? "proxy" : awgMode === "full" ? "warp" : "split") as WarpMode,
+      protocol: "wireguard",
+      endpoint: awgTunnel?.endpoint || (selectedEndpoint !== "auto" ? selectedEndpoint : "Авто"),
+      proxyPort: 40000,
+      proxyListening: isConnected,
+      trace: awgTrace
+        ? {
+            ip: awgTrace.ip || undefined,
+            colo: awgTrace.colo || undefined,
+            warp: awgTrace.warp || undefined,
+            loc: awgTrace.loc || undefined,
+            latency_ms: awgTrace.latency_ms ?? undefined,
+          }
+        : undefined,
+      proxyTrace:
+        isConnected && awgTrace
+          ? {
+              ip: awgTrace.ip || undefined,
+              colo: awgTrace.colo || undefined,
+              warp: awgTrace.warp || undefined,
+              loc: awgTrace.loc || undefined,
+              latency_ms: awgTrace.latency_ms ?? undefined,
+              via_proxy: true,
+              ok: true,
+            }
+          : undefined,
+    }),
+    [isConnected, isConnecting, awgMode, awgTunnel?.endpoint, selectedEndpoint, awgTrace],
+  );
 
   return {
     status,
     loading,
-    busy,
+    busy: awgBusy,
     error,
     notice,
     latencyMs,
     uptimeSeconds,
     splitDomains,
-    splitMode: status?.splitTunnelMode || "exclude",
-    connect,
-    disconnect,
-    toggle,
-    setMode,
-    setProtocol,
-    setEndpoint,
     scanningEndpoints,
     scannedEndpoints,
     bestEndpoint,
-    scanEndpoints,
     generatingConfig,
     generatedConfig,
-    generateConfig,
     awgTunnel,
     awgBusy,
     awgMode,
-    setAwgMode,
-    awgDomains,
-    setAwgDomains,
+    awgDomains: splitDomains.join(", "),
     awgTrace,
-    refreshAwgTunnel,
-    startAwgTunnel,
-    stopAwgTunnel,
-    installAwgCore,
+    selectedEndpoint,
+    gameFilter,
+    toggleGameFilter,
+    toggle,
+    connect: startAwgTunnel,
+    disconnect: stopAwgTunnel,
+    setMode: (mode: WarpMode) => {
+      const mapped: AwgTunnelMode =
+        mode === "proxy" ? "proxy" : mode === "warp" || mode === "tunnel_only" ? "full" : "split";
+      setAwgMode(mapped);
+      return Promise.resolve();
+    },
+    setAwgMode,
+    setEndpoint,
     addSplitDomain,
     removeSplitDomain,
-    syncSplitTunnel,
-    refresh,
-    openDownload,
-    register,
-    installing,
-    installProgress,
-    installWarp,
+    resetSplitDefaults,
+    scanEndpoints,
+    generateConfig,
+    startAwgTunnel,
+    stopAwgTunnel,
+    installAwgCore: async () => {
+      await refreshAwgTunnel();
+    },
+    refresh: refreshAwgTunnel,
+    refreshAwgTunnel,
   };
 }

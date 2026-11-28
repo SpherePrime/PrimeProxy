@@ -117,3 +117,45 @@ export function removeCustomService(id: string): void {
   const next = current.filter((s) => s.id !== id);
   saveCustomServices(next);
 }
+
+export function exportCustomServicesJson(): void {
+  const services = readCustomServices();
+  const data = {
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    services,
+  };
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `primebypass-custom-services-${new Date().toISOString().slice(0, 10)}.json`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+export function importCustomServicesJson(jsonString: string): { ok: boolean; count: number; error?: string } {
+  try {
+    const parsed = JSON.parse(jsonString);
+    const items = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.services) ? parsed.services : null;
+    if (!items || items.length === 0) {
+      return { ok: false, count: 0, error: "Файл не содержит списка сервисов." };
+    }
+    let added = 0;
+    for (const item of items) {
+      if (item && typeof item === "object" && typeof item.name === "string" && item.name.trim()) {
+        const domains = Array.isArray(item.domains) ? item.domains : [];
+        const kind = item.kind === "app" ? "app" : "site";
+        const processes = Array.isArray(item.processes) ? item.processes : [];
+        addCustomService(item.name, domains, kind, item.exePath, processes);
+        added++;
+      }
+    }
+    return { ok: true, count: added };
+  } catch (e) {
+    return { ok: false, count: 0, error: "Некорректный JSON: " + String(e instanceof Error ? e.message : e) };
+  }
+}
+

@@ -474,10 +474,21 @@ export function useBypass() {
     };
   }, []);
 
+  const startRef = useRef<() => Promise<void>>();
+  const stopRef = useRef<() => Promise<void>>();
+
+  const restart = useCallback(async () => {
+    if (stopRef.current) await stopRef.current();
+    await new Promise((r) => setTimeout(r, 250));
+    if (startRef.current) await startRef.current();
+  }, []);
+
   const toggleExcludeGames = useCallback(() => {
     setExcludeGames((prev) => {
       const next = !prev;
       saveExcludeGames(next);
+      void settingsBridge().save({ excludeGames: next });
+      window.dispatchEvent(new CustomEvent("pp:settings-changed", { detail: { excludeGames: next } }));
       if (next) {
         setEnabledMap((prevMap) => {
           const nextMap = { ...prevMap };
@@ -500,15 +511,29 @@ export function useBypass() {
           }
           return changed ? nextMap : prevMap;
         });
+        setAutoNote("Игровой фильтр включён: игры (Steam, Epic Games, Microsoft Store) и игровой трафик идут напрямую без перехвата.");
+      } else {
+        setAutoNote("Игровой фильтр выключен: обычный режим обхода.");
       }
       setRankingVersion((v) => v + 1);
       return next;
     });
     setLastFullTuneTime(null);
-  }, [syncHostsForTarget]);
+    if (status?.running) {
+      setTimeout(() => {
+        void restart();
+      }, 100);
+    }
+  }, [syncHostsForTarget, status?.running, restart]);
 
   const toggleGroup = useCallback(
     (target: string) => {
+      if (excludeGames && isGameTarget(target)) {
+        setAutoNote(
+          `Игровой фильтр активен: сервис «${target}» защищён от перехвата и направляется напрямую.`,
+        );
+        return;
+      }
       setEnabledMap((prev) => {
         const next = !isEnabled(target, prev);
         saveEnabled(target, next);
@@ -516,20 +541,26 @@ export function useBypass() {
         return { ...prev, [target]: next };
       });
     },
-    [syncHostsForTarget],
+    [excludeGames, syncHostsForTarget],
   );
 
   const setAllProfiles = useCallback(
     (value: boolean) => {
       const next: Record<string, boolean> = {};
       for (const group of specificGroups) {
+        if (value && excludeGames && isGameTarget(group.target)) {
+          next[group.target] = false;
+          saveEnabled(group.target, false);
+          void syncHostsForTarget(group.target, false);
+          continue;
+        }
         next[group.target] = value;
         saveEnabled(group.target, value);
         void syncHostsForTarget(group.target, value);
       }
       setEnabledMap((prev) => ({ ...prev, ...next }));
     },
-    [specificGroups, syncHostsForTarget],
+    [specificGroups, excludeGames, syncHostsForTarget],
   );
 
   const selectDns = useCallback(
@@ -795,7 +826,7 @@ export function useBypass() {
 
           const names = [...new Set([...otherNames, candidate.name])];
           try {
-            await startWs(names, port, mode);
+            await startWs(names, port, mode, avoidGamePorts);
           } catch {
             recordMeasuredProfileLatency(
               target,
@@ -887,14 +918,14 @@ export function useBypass() {
             );
           const finalNames = [...new Set([...otherNames, fallbackName].filter(Boolean))];
           if (finalNames.length > 0) {
-            await startWs(finalNames, port, mode).catch((e) => {
+            await startWs(finalNames, port, mode, avoidGamePorts).catch((e) => {
               setError(String((e as Error).message));
             });
           }
         } else if (winner && winner.status === "ok") {
           const finalNames = [...new Set([...otherNames, winner.name].filter(Boolean))];
           if (finalNames.length > 0) {
-            await startWs(finalNames, port, mode).catch((e) => {
+            await startWs(finalNames, port, mode, avoidGamePorts).catch((e) => {
               setError(String((e as Error).message));
             });
           }
@@ -1019,7 +1050,7 @@ export function useBypass() {
         setAwaitingGrant(false);
         if (!granted) return;
       }
-      await startWs(names, port, mode);
+      await startWs(names, port, mode, avoidGamePorts);
       setStatus(await fetchWsStatus());
     } catch (e) {
       const err = e as WsStartError;
@@ -1085,9 +1116,8 @@ export function useBypass() {
     }
     const activeGroups = specificGroups
       .filter((group) => {
-        if (profileMode !== "auto") return true;
         if (excludeGames && isGameTarget(group.target)) return false;
-        if (effectiveExcludedTargetSet.has(group.target)) return false;
+        if (profileMode === "auto" && effectiveExcludedTargetSet.has(group.target)) return false;
         return true;
       })
       .filter((group) => isEnabled(group.target, enabledMap));
@@ -1135,6 +1165,9 @@ export function useBypass() {
       setStopping(false);
     }
   }
+
+  startRef.current = start;
+  stopRef.current = stop;
 
   async function runAutoPick(options?: { autoStart?: boolean; forceFull?: boolean }) {
     if (autoRunningRef.current) {
@@ -1265,7 +1298,7 @@ export function useBypass() {
 
           let startedOk = false;
           try {
-            await startWs(names, port, mode);
+            await startWs(names, port, mode, avoidGamePorts);
             startedOk = true;
           } catch {
             for (const t of stillFailing) {
@@ -1376,7 +1409,7 @@ export function useBypass() {
           await stopWs().catch(() => undefined);
           if (finalLockedNames.length > 0) {
             await new Promise((rWait) => setTimeout(rWait, 250));
-            await startWs(finalLockedNames, port, mode).catch((e) => {
+            await startWs(finalLockedNames, port, mode, avoidGamePorts).catch((e) => {
               setError(String((e as Error).message));
             });
           }
@@ -1430,7 +1463,7 @@ export function useBypass() {
               await stopWs().catch(() => undefined);
               if (survivingNames.length > 0) {
                 await new Promise((rWait) => setTimeout(rWait, 250));
-                await startWs(survivingNames, port, mode).catch((e) => {
+                await startWs(survivingNames, port, mode, avoidGamePorts).catch((e) => {
                   setError(String((e as Error).message));
                 });
               }
@@ -1988,6 +2021,7 @@ export function useBypass() {
     runGrant,
     start,
     stop,
+    restart,
     error,
     pollError,
     logLines,

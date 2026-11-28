@@ -24,7 +24,7 @@
 --blob=zero64:0x00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
 
 --wf-tcp-out=80,443,2053,2083,2087,2096,8443,1024-65535
---wf-udp-out=443,19294-19344,50000-50100,1024-65535
+--wf-udp-out=80,443,500,50000-65535
 
 --name=zapret.moe
 --filter-tcp=443
@@ -223,17 +223,6 @@
 
 --new
 
---name=Tanki X UDP
---filter-udp=443-65535
---ipset=lists/ipset-tankix.txt
---out-range=-n2
---payload=all
---lua-desync=fake:blob=fake_default_quic:repeats=10
---lua-desync=fake:blob=zero64:repeats=10
---lua-desync=fake:blob=fake_dbankcloud:repeats=10
-
---new
-
 --name=Roblox · игра
 --filter-tcp=80,443-65535
 --hostlist=lists/roblox.txt
@@ -282,39 +271,6 @@
 
 --new
 
---name=Roblox · игра (UDP)
---filter-udp=443-65535
---ipset=lists/ipset-roblox.txt
---out-range=-n2
---payload=all
---lua-desync=fake:blob=fake_default_quic:repeats=10
---lua-desync=fake:blob=zero64:repeats=10
---lua-desync=fake:blob=fake_dbankcloud:repeats=10
-
---new
-
---name=League of Legends RU UDP
---filter-udp=443-65535
---ipset=lists/ipset-lol-ru.txt
---out-range=-n2
---payload=all
---lua-desync=fake:blob=fake_default_quic:repeats=10
---lua-desync=fake:blob=zero64:repeats=10
---lua-desync=fake:blob=fake_dbankcloud:repeats=10
-
---new
-
---name=League of Legends EUW UDP
---filter-udp=443-65535
---ipset=lists/ipset-lol-euw.txt
---out-range=-n2
---payload=all
---lua-desync=fake:blob=fake_default_quic:repeats=10
---lua-desync=fake:blob=zero64:repeats=10
---lua-desync=fake:blob=fake_dbankcloud:repeats=10
-
---new
-
 --name=Riot / Valorant TCP
 --filter-tcp=443
 --hostlist=lists/riot-valorant.txt
@@ -324,16 +280,6 @@
 --lua-desync=fake:blob=tls_google:tcp_seq=2:repeats=6
 --lua-desync=fake:blob=http_max:tcp_seq=2:repeats=6
 --lua-desync=fake:blob=zero256:tcp_seq=2:repeats=6
-
---new
-
---name=Riot / Valorant UDP
---filter-udp=5000-5500,7000-8000
---out-range=-n2
---payload=all
---lua-desync=fake:blob=fake_default_quic:repeats=10
---lua-desync=fake:blob=zero64:repeats=10
---lua-desync=fake:blob=fake_dbankcloud:repeats=10
 
 --new
 

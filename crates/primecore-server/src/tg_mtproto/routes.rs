@@ -239,9 +239,16 @@ mod tests {
     fn media_tries_dash_one_relay_first() {
         assert_eq!(
             ws_domains(4, true),
-            vec!["kws4-1.web.telegram.org", "kws4.web.telegram.org"]
+            vec![
+                "kws4-1.web.telegram.org",
+                "kws4.web.telegram.org",
+                "kws2.web.telegram.org"
+            ]
         );
-        assert_eq!(ws_domains(203, false), vec!["kws2.web.telegram.org"]);
+        assert_eq!(
+            ws_domains(203, false),
+            vec!["kws3.web.telegram.org", "kws2.web.telegram.org"]
+        );
     }
 
     #[test]

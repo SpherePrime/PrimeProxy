@@ -274,15 +274,43 @@ export const GAME_TARGETS = new Set<string>([
   "Ubisoft",
   "itch.io",
   "Microsoft Store",
+  "EA / Origin",
+  "Battle.net",
+  "GOG",
+  "Dead by Daylight",
+  "Tanki Online",
 ]);
 
 export function isGameTarget(target: string): boolean {
+  if (!target) return false;
   if (GAME_TARGETS.has(target)) return true;
   const normalized = target.trim().toLowerCase();
   for (const game of GAME_TARGETS) {
     if (game.toLowerCase() === normalized) return true;
   }
-  return false;
+  return (
+    normalized.includes("steam") ||
+    normalized.includes("epic") ||
+    normalized.includes("fortnite") ||
+    normalized.includes("microsoft store") ||
+    normalized.includes("microsoft-store") ||
+    normalized.includes("ms store") ||
+    normalized.includes("xbox") ||
+    normalized.includes("roblox") ||
+    normalized.includes("riot") ||
+    normalized.includes("valorant") ||
+    normalized.includes("ubisoft") ||
+    normalized.includes("uplay") ||
+    normalized.includes("itch") ||
+    normalized.includes("tanki") ||
+    normalized.includes("blizzard") ||
+    normalized.includes("battlenet") ||
+    normalized.includes("battle.net") ||
+    normalized.includes("gog") ||
+    normalized.includes("dead by daylight") ||
+    normalized.includes("игры") ||
+    normalized.includes("game")
+  );
 }
 
 export function readExcludeGames(): boolean {

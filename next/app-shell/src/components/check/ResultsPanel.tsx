@@ -1,6 +1,7 @@
+import { useState } from "react";
 import { serviceName, STATUS_LABELS, STATUS_TONE } from "../../data/checkDomains";
 import { ServiceBadge } from "../ServiceBadge";
-import { IconArrowRight, IconSearch } from "../Icons";
+import { IconArrowRight, IconCheck, IconCopy, IconDownload, IconSearch } from "../Icons";
 import { EmptyState } from "../ui/EmptyState";
 import { Panel } from "../ui/Panel";
 import { Stat } from "../ui/Stat";
@@ -13,10 +14,69 @@ interface ResultsPanelProps {
 }
 
 export function ResultsPanel({ model, fixableCount, onFix }: ResultsPanelProps) {
+  const [copied, setCopied] = useState(false);
   const progress = model.total ? Math.round((model.results.length / model.total) * 100) : 0;
 
+  const handleCopy = () => {
+    if (model.results.length === 0) return;
+    const text = model.results
+      .map(
+        (r) =>
+          `${serviceName(r.domain)} (${r.domain}): ${STATUS_LABELS[r.status] ?? r.status}${
+            typeof r.ms === "number" ? ` - ${r.ms} мс` : ""
+          }`,
+      )
+      .join("\n");
+    navigator.clipboard.writeText(text);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
+  const handleDownload = () => {
+    if (model.results.length === 0) return;
+    const json = JSON.stringify(model.results, null, 2);
+    const blob = new Blob([json], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `primebypass-check-results-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
   return (
-    <Panel title="Результат" meta={<span className="chip">выбрано {model.selectedCount}</span>}>
+    <Panel
+      title="Результат"
+      meta={
+        <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
+          <span className="chip">выбрано {model.selectedCount}</span>
+          {model.results.length > 0 && (
+            <>
+              <button
+                type="button"
+                className="btn btn--ghost btn--icon"
+                onClick={handleCopy}
+                title={copied ? "Скопировано!" : "Скопировать результаты"}
+                aria-label="Скопировать результаты проверки"
+              >
+                {copied ? <IconCheck size={14} /> : <IconCopy size={14} />}
+              </button>
+              <button
+                type="button"
+                className="btn btn--ghost btn--icon"
+                onClick={handleDownload}
+                title="Экспорт в JSON"
+                aria-label="Скачать результаты в JSON"
+              >
+                <IconDownload size={14} />
+              </button>
+            </>
+          )}
+        </div>
+      }
+    >
       <button
         type="button"
         className="btn btn--accent btn--lg btn--block"

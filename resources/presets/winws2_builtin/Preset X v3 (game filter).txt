@@ -17,7 +17,7 @@
 --ipcache-hostname=1
 
 --wf-tcp-out=80,443-65535
---wf-udp-out=1-65535
+--wf-udp-out=80,443,500,50000-65535
 
 --wf-raw-part=@windivert.filter/windivert_part.discord_media.txt
 --wf-raw-part=@windivert.filter/windivert_part.stun.txt
@@ -227,15 +227,6 @@
 
 --new
 
---name=Roblox · игра (UDP)
---filter-udp=443-65535
---ipset=lists/ipset-roblox.txt
---out-range=-n8
---payload=all
---lua-desync=fake:blob=quic_google:ip_autottl=-2,3-20:ip6_autottl=-2,3-20:repeats=10:payload=all
-
---new
-
 --name=WARP TCP
 --filter-tcp=80,443-65535
 --ipset=lists/ipset-warp.txt
@@ -297,7 +288,7 @@
 --new
 
 --name=Все сайты UDP (айпи)
---filter-udp=443-65535
+--filter-udp=443,50000-65535
 --ipset-exclude=lists/ipset-ru.txt
 --ipset-exclude=lists/ipset-dns.txt
 --ipset-exclude=lists/ipset-exclude.txt

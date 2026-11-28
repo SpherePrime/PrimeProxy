@@ -10,7 +10,9 @@
     "electron:dev": "vite build && electron .",
     "electron:start": "electron .",
     "assets": "electron scripts/brand-assets.cjs",
-    "dist": "vite build && electron-builder --win portable --x64"
+    "dist": "vite build && electron-builder --win portable --x64",
+    "release": "powershell -ExecutionPolicy Bypass -File ../../scripts/build-release.ps1",
+    "git:push": "powershell -ExecutionPolicy Bypass -File ../../scripts/commit-and-push.ps1"
   },
   "devDependencies": {
     "@fontsource-variable/inter": "^5.1.0",
