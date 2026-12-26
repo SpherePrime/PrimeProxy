@@ -1,5 +1,6 @@
 mod bridge;
 mod handshake;
+pub mod lan;
 mod routes;
 mod splitter;
 mod ws_conn;
@@ -45,9 +46,8 @@ pub struct StartedInfo {
 }
 
 struct Running {
-    host: String,
-    port: u16,
-    front: String,
+    lan: Option<lan::Lan>,
+    info: StartedInfo,
     started_at: i64,
     shutdown: tokio::sync::oneshot::Sender<()>,
     accept: tokio::task::JoinHandle<()>,
@@ -126,20 +126,23 @@ impl Tunnel {
         self.stats.clone()
     }
 
-    pub async fn running(&self) -> Option<(String, u16, String, i64)> {
+    pub async fn running(&self) -> Option<(StartedInfo, i64, Option<lan::Lan>)> {
         let mut guard = self.running.lock().await;
         if guard.as_ref().is_some_and(|item| item.accept.is_finished()) {
             if let Some(item) = guard.take() {
                 item.refresh.abort();
-                *self.stats.last_error.lock().await = "Прокси остановился. Запустите его снова.".to_string();
+                let mut error = self.stats.last_error.lock().await;
+                if error.is_empty() {
+                    *error = "Прокси остановился. Запустите его снова.".to_string();
+                }
             }
         }
         guard
             .as_ref()
-            .map(|item| (item.host.clone(), item.port, item.front.clone(), item.started_at))
+            .map(|item| (item.info.clone(), item.started_at, item.lan.clone()))
     }
 
-    pub async fn start(&self, host: &str, port: u16, secret: &str, worker: Option<String>) -> Result<StartedInfo, String> {
+    pub async fn start(&self, host: &str, port: u16, secret: &str, worker: Option<String>, lan: Option<lan::Lan>) -> Result<StartedInfo, String> {
         let mut guard = self.running.lock().await;
         if guard.is_some() {
             return Err("прокси уже запущен".to_string());
@@ -177,15 +180,26 @@ impl Tunnel {
         self.stats.last_error.lock().await.clear();
         self.stats.last_front.lock().await.clear();
         let (shutdown, mut stop) = tokio::sync::oneshot::channel();
+        let network = lan.clone();
         let accept = tokio::spawn(async move {
             let mut clients = tokio::task::JoinSet::new();
+            let mut check = tokio::time::interval(Duration::from_secs(3));
             loop {
                 let result = tokio::select! {
                     _ = &mut stop => break,
                     _ = clients.join_next(), if !clients.is_empty() => continue,
+                    _ = check.tick(), if network.is_some() => {
+                        if let Some(selected) = &network {
+                            if !lan::interfaces().await.is_ok_and(|list| list.contains(selected)) {
+                                *shared.stats.last_error.lock().await = "Сеть изменилась. Выберите адрес компьютера и запустите прокси заново.".into();
+                                break;
+                            }
+                        }
+                        continue;
+                    }
                     result = listener.accept() => result,
                 };
-                let (stream, _) = match result {
+                let (stream, peer) = match result {
                     Ok(client) => client,
                     Err(error) => {
                         *shared.stats.last_error.lock().await = format!("Ошибка приёма соединения: {error}");
@@ -193,6 +207,9 @@ impl Tunnel {
                         continue;
                     }
                 };
+                if !stream.local_addr().is_ok_and(|local| lan::allows(network.as_ref(), local.ip(), peer.ip())) {
+                    continue;
+                }
                 let shared = shared.clone();
                 clients.spawn(async move {
                     let _ = stream.set_nodelay(true);
@@ -212,12 +229,11 @@ impl Tunnel {
         let info = StartedInfo {
             host: host.to_string(),
             port,
-            front: front.clone(),
+            front,
         };
         *guard = Some(Running {
-            host: host.to_string(),
-            port,
-            front,
+            lan,
+            info: info.clone(),
             started_at: crate::ws_api::now_epoch_s(),
             shutdown,
             accept,
@@ -474,7 +490,7 @@ mod tests {
     async fn stop_closes_active_clients_before_restarting_on_same_port() {
         let tunnel = Tunnel::new();
         let secret = generate_secret();
-        let info = tunnel.start("127.0.0.1", 0, &secret, None).await.unwrap();
+        let info = tunnel.start("127.0.0.1", 0, &secret, None, None).await.unwrap();
         let mut client = TcpStream::connect((info.host.as_str(), info.port)).await.unwrap();
         tokio::time::timeout(Duration::from_secs(2), async {
             while tunnel.stats.active.load(Ordering::Relaxed) == 0 {
@@ -486,7 +502,7 @@ mod tests {
         let mut byte = [0];
         let read = tokio::time::timeout(Duration::from_secs(2), client.read(&mut byte)).await.unwrap();
         assert!(matches!(read, Ok(0) | Err(_)));
-        tunnel.start(&info.host, info.port, &secret, None).await.unwrap();
+        tunnel.start(&info.host, info.port, &secret, None, None).await.unwrap();
         assert!(tunnel.stop().await);
     }
 

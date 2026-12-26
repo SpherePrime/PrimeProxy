@@ -88,13 +88,8 @@
   font-size: 13px;
 }
 
-.changes .notice > svg {
-  margin-top: 1px;
-}
-
 .changes .notice__body {
-  display: block;
-  overflow-wrap: anywhere;
+  padding-top: 4px;
 }
 
 .changes .notice__body p {

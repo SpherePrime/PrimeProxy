@@ -4,7 +4,7 @@ use axum::Json;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::tg_mtproto::{generate_secret, parse_secret, proxy_link};
+use crate::tg_mtproto::{generate_secret, lan, parse_secret, proxy_link};
 use crate::ws_api::{now_epoch_s, state_dir_path, ws_error};
 
 pub const CONFIG_FILE_NAME: &str = "tg_proxy.json";
@@ -53,6 +53,9 @@ pub struct TgProxyConfig {
 impl TgProxyConfig {
     #[must_use]
     pub fn normalized(mut self) -> Self {
+        if !self.host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback()) {
+            self.host = DEFAULT_HOST.into();
+        }
         if parse_secret(&self.secret).is_none() {
             if self.domain.is_empty() && self.secret.contains('.') {
                 self.domain = self.secret.clone();
@@ -133,7 +136,7 @@ pub async fn proxy(State(state): State<TgState>) -> Result<Json<Value>, (StatusC
     let running = state.tunnel.running().await;
     let stats = state.tunnel.stats();
     let (host, port) = match &running {
-        Some((host, port, _, _)) => (host.clone(), *port),
+        Some((info, _, _)) => (info.host.clone(), info.port),
         None => (config.host.clone(), config.port),
     };
     let order = std::sync::atomic::Ordering::Relaxed;
@@ -143,8 +146,9 @@ pub async fn proxy(State(state): State<TgState>) -> Result<Json<Value>, (StatusC
         "host": host,
         "port": port,
         "running": running.is_some(),
-        "front": if config.domain.is_empty() { running.as_ref().map(|item| item.2.clone()) } else { Some(config.domain.clone()) },
-        "started_at": running.as_ref().map(|item| item.3),
+        "front": if config.domain.is_empty() { running.as_ref().map(|item| item.0.front.clone()) } else { Some(config.domain.clone()) },
+        "started_at": running.as_ref().map(|item| item.1),
+        "lan": running.as_ref().and_then(|item| item.2.as_ref()),
         "connections": stats.connections.load(order),
         "active": stats.active.load(order),
         "bytes_up": stats.bytes_up.load(order),
@@ -156,8 +160,14 @@ pub async fn proxy(State(state): State<TgState>) -> Result<Json<Value>, (StatusC
     })))
 }
 
+pub async fn networks() -> Result<Json<Vec<lan::Lan>>, (StatusCode, Json<Value>)> {
+    lan::interfaces().await.map(Json).map_err(|error| ws_error(StatusCode::INTERNAL_SERVER_ERROR, error))
+}
+
 #[derive(Deserialize)]
 pub struct TgProxyStartRequest {
+    #[serde(default)]
+    pub lan_ip: Option<std::net::Ipv4Addr>,
     #[serde(default)]
     pub host: String,
     #[serde(default)]
@@ -177,6 +187,16 @@ pub async fn proxy_start(
     } else {
         request.host.trim().to_string()
     };
+    let lan = match (host.as_str(), request.lan_ip) {
+        ("0.0.0.0", Some(ip)) => {
+            let Json(adapters) = networks().await?;
+            Some(adapters.into_iter().find(|net| net.ip == ip).ok_or_else(|| {
+                ws_error(StatusCode::BAD_REQUEST, "Адрес компьютера изменился. Обновите список сетей.".into())
+            })?)
+        }
+        (_, None) if host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback()) => None,
+        _ => return Err(ws_error(StatusCode::BAD_REQUEST, "Для доступа с телефона включите локальную сеть и выберите адрес компьютера.".into())),
+    };
     let domain = request.domain.trim().to_string();
     if !domain.is_empty() && !is_valid_domain(&domain) {
         return Err(ws_error(
@@ -192,7 +212,7 @@ pub async fn proxy_start(
 
     let info = state
         .tunnel
-        .start(&host, port, &config.secret, worker)
+        .start(&host, port, &config.secret, worker, lan)
         .await
         .map_err(|error| {
             let status = if error.contains("уже запущен") {
@@ -204,7 +224,7 @@ pub async fn proxy_start(
         })?;
 
     let saved = TgProxyConfig {
-        host: info.host.clone(),
+        host: if info.host == "0.0.0.0" { DEFAULT_HOST.into() } else { info.host.clone() },
         port: info.port,
         secret: config.secret.clone(),
         domain,
@@ -395,6 +415,35 @@ mod tests {
         let (status, answer) = post_json(app.clone(), "/api/tg/proxy/stop", "{}").await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(answer["stopped"], true);
+    }
+
+    #[tokio::test]
+    async fn network_access_requires_an_explicit_current_adapter() {
+        let dir = tmpdir("network");
+        let app = router(&dir);
+        for body in [
+            r#"{"host":"0.0.0.0"}"#,
+            r#"{"host":"::"}"#,
+            r#"{"host":"192.168.1.25"}"#,
+            r#"{"host":"127.0.0.1","lan_ip":"192.168.1.25"}"#,
+            r#"{"host":"0.0.0.0","lan_ip":"203.0.113.1"}"#,
+        ] {
+            let (code, _) = post_json(app.clone(), "/api/tg/proxy/start", body).await;
+            assert_eq!(code, StatusCode::BAD_REQUEST);
+        }
+        let (_, status) = get(app, "/api/tg/proxy").await;
+        assert_eq!(status["running"], false);
+        assert!(status["lan"].is_null());
+        assert_eq!(status["host"], DEFAULT_HOST);
+    }
+
+    #[test]
+    fn legacy_wildcard_does_not_authorize_lan_on_restart() {
+        let old = TgProxyConfig { host: "0.0.0.0".into(), port: 1443, secret: generate_secret(), domain: String::new(), saved_at: 1 };
+        let local = old.clone().normalized();
+        assert_eq!(local.host, DEFAULT_HOST);
+        assert_eq!(local.secret, old.secret);
+        assert_eq!(proxy_link(&old.host, old.port, &old.secret), proxy_link(DEFAULT_HOST, local.port, &local.secret));
     }
 
     #[tokio::test]

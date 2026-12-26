@@ -657,6 +657,7 @@ pub(crate) fn router(app: App) -> Router {
             post(log_analyzer_api::analyze_file),
         )
         .route("/api/fakes", get(fakes_api::fakes))
+        .route("/api/tg/proxy/networks", get(tg_api::networks))
         .route("/api/tg/proxy/start", post(tg_api::proxy_start))
         .route("/api/tg/proxy/stop", post(tg_api::proxy_stop))
         .route("/api/tg/proxy/worker", get(tg_api::proxy_worker))

@@ -441,7 +441,19 @@ export async function setDns(servers: string[], ifname = "", reset = false): Pro
 // Telegram: локальный прокси (SOCKS5 → WSS к фронту Cloudflare).
 // ---------------------------------------------------------------------------
 
+export interface TgNetwork {
+  name: string;
+  ip: string;
+}
+
+export async function fetchTgNetworks(): Promise<TgNetwork[]> {
+  const response = await fetch(`${BASE}/api/tg/proxy/networks`, { signal: AbortSignal.timeout(5000) });
+  if (!response.ok) throw await errorFrom(response);
+  return response.json();
+}
+
 export interface TgProxyStatus {
+  lan: TgNetwork | null;
   configured: boolean;
   host: string;
   port: number;
@@ -470,12 +482,13 @@ export async function startTgProxy(
   host: string,
   port: number,
   domain: string,
+  lanIp?: string,
 ): Promise<Pick<TgProxyStatus, "running" | "host" | "port" | "front" | "link">> {
   const response = await fetch(`${BASE}/api/tg/proxy/start`, {
     signal: AbortSignal.timeout(10000),
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ host, port, domain }),
+    body: JSON.stringify({ host, port, domain, lan_ip: lanIp }),
   });
   if (!response.ok) throw await errorFrom(response);
   const data = await response.json();

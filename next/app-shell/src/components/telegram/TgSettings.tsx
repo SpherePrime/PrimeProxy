@@ -25,7 +25,7 @@ export function TgSettings({ model }: { model: TgModel }) {
             className="input input--mono"
             value={model.host}
             onChange={(event) => model.setHost(event.target.value)}
-            disabled={locked}
+            disabled={locked || model.share}
             placeholder={DEFAULT_HOST}
           />
         </label>

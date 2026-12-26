@@ -23,7 +23,7 @@ export function Notice({ tone, children, actions }: NoticeProps) {
       className={`notice notice--${tone}`}
       role={tone === "error" ? "alert" : "status"}
     >
-      <Icon size={16} />
+      <Icon className="notice__icon" size={28} />
       <div className="notice__body">{children}</div>
       {actions && <div className="notice__actions">{actions}</div>}
     </div>

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { filesBridge } from "../../electronBridge";
-import { fetchTgProxy, fetchTgWorker, startTgProxy, stopTgProxy, TgProxyStatus, TgWorkerData } from "../../api";
+import { fetchTgNetworks, fetchTgProxy, fetchTgWorker, startTgProxy, stopTgProxy, TgNetwork, TgProxyStatus, TgWorkerData } from "../../api";
 
 export const DEFAULT_HOST = "127.0.0.1";
 const DEFAULT_PORT = 1443;
@@ -23,9 +23,20 @@ export async function openProxyLink(link: string) {
   }
 }
 
+export function phoneProxyLink(status: TgProxyStatus | null) {
+  if (!status?.running || status.host !== "0.0.0.0" || !status.lan || !status.link.startsWith("tg://proxy?")) return "";
+  const params = new URL(status.link).searchParams;
+  params.set("server", status.lan.ip);
+  return `https://t.me/proxy?${params}`;
+}
+
 export function useTgProxy() {
   const [status, setStatus] = useState<TgProxyStatus | null>(null);
   const [host, setHost] = useState(DEFAULT_HOST);
+  const [share, setShare] = useState(false);
+  const [networks, setNetworks] = useState<TgNetwork[] | null>(null);
+  const [networkError, setNetworkError] = useState("");
+  const [selectedIp, setSelectedIp] = useState("");
   const [port, setPort] = useState(String(DEFAULT_PORT));
   const [domain, setDomain] = useState("");
   const [busy, setBusy] = useState(false);
@@ -34,6 +45,7 @@ export function useTgProxy() {
   const [notice, setNotice] = useState("");
   const [worker, setWorker] = useState<TgWorkerData | null>(null);
 
+  const wasRunning = useRef(false);
   const revision = useRef(0);
   const [pollError, setPollError] = useState("");
   const load = useCallback(async () => {
@@ -42,9 +54,16 @@ export function useTgProxy() {
       const data = await fetchTgProxy();
       if (id !== revision.current) return null;
       setPollError("");
+      if (wasRunning.current && !data.running) {
+        setNotice("");
+        setError("");
+      }
+      wasRunning.current = data.running;
       setStatus(data);
       if (data.running) {
-        setHost(data.host);
+        setHost(data.lan ? DEFAULT_HOST : data.host);
+        setShare(Boolean(data.lan));
+        setSelectedIp(data.lan?.ip || "");
         setPort(String(data.port));
         setDomain(data.domain || "");
       }
@@ -69,7 +88,7 @@ export function useTgProxy() {
       timer = window.setTimeout(tick, POLL_MS);
       if (!data || initialized) return;
       initialized = true;
-      if (data.host) setHost(data.host);
+      if (data.host && !data.running) setHost(data.host);
       if (data.port) setPort(String(data.port));
       setDomain(data.domain || "");
     };
@@ -83,7 +102,43 @@ export function useTgProxy() {
 
   const running = status?.running ?? false;
   const link = running ? status!.link : "";
-  const address = running ? `${status!.host}:${status!.port}` : `${host.trim() || DEFAULT_HOST}:${port || "—"}`;
+  const address = `${host.trim() || DEFAULT_HOST}:${port || "—"}`;
+  const lanIp = networks?.find(net => net.ip === selectedIp)?.ip || (networks?.length === 1 && !selectedIp ? networks[0].ip : "");
+  const canStart = Boolean(status && (running || !share || lanIp));
+
+  useEffect(() => {
+    if (!share || running) return;
+    let alive = true;
+    let timer: number;
+    const update = async () => {
+      try {
+        const list = await fetchTgNetworks();
+        if (!alive) return;
+        setNetworks(list);
+        setNetworkError("");
+      } catch (e) {
+        if (!alive) return;
+        setNetworks([]);
+        setNetworkError((e as Error).message);
+      }
+      timer = window.setTimeout(update, 4000);
+    };
+    void update();
+    return () => {
+      alive = false;
+      window.clearTimeout(timer);
+      setNetworks(null);
+    };
+  }, [share, running]);
+
+  function toggleShare() {
+    setShare(!share);
+    setSelectedIp("");
+    setNetworkError("");
+    setError("");
+    setNotice("");
+    setHost(DEFAULT_HOST);
+  }
 
   async function openTelegram(url: string) {
     setOpening(true);
@@ -100,7 +155,7 @@ export function useTgProxy() {
   }
 
   async function connect(open = false) {
-    if (busy || opening || !status) return;
+    if (busy || opening || !status || !canStart) return;
     if (running) {
       if (open) await openTelegram(status.link);
       return;
@@ -115,7 +170,7 @@ export function useTgProxy() {
     setError("");
     let link: string;
     try {
-      const proxy = await startTgProxy(host.trim() || DEFAULT_HOST, value, domain.trim());
+      const proxy = await startTgProxy(share ? "0.0.0.0" : host.trim() || DEFAULT_HOST, value, domain.trim(), share ? lanIp : undefined);
       link = proxy.link;
       await load();
     } catch (e) {
@@ -165,6 +220,13 @@ export function useTgProxy() {
     status,
     running,
     link,
+    share,
+    toggleShare,
+    canStart,
+    networks,
+    networkError,
+    lanIp,
+    setSelectedIp,
     host,
     setHost,
     port,

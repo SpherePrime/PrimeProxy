@@ -1,4 +1,5 @@
 import { Notice } from "../ui/Notice";
+import { PhoneAccess } from "./PhoneAccess";
 import { TelegramHero } from "./TelegramHero";
 import { TgSettings } from "./TgSettings";
 import { TunnelSteps } from "./TunnelSteps";
@@ -16,6 +17,7 @@ export function TelegramPage() {
       </div>
 
       <TelegramHero model={model} />
+      <PhoneAccess model={model} />
 
       <div className="layout layout--even">
         <TgSettings model={model} />

@@ -77,6 +77,29 @@ test("HTTP 200 without a confirmed engine, check or tunnel is not success", asyn
   await assert.rejects(incomplete.startWarpTunnel({ mode: "proxy" }), /не запустился/);
 });
 
+test("Telegram shares only the selected network and keeps the desktop link local", async () => {
+  const { phoneProxyLink } = load("components/telegram/useTgProxy.ts");
+  const requests = [];
+  const core = api(async (url, opts) => {
+    requests.push(JSON.parse(opts.body));
+    return Response.json({ ok: true, running: true });
+  });
+  const ip = "192.168.10.5";
+  await core.startTgProxy("0.0.0.0", 1455, "worker.test", ip);
+  await core.startTgProxy("127.0.0.1", 1455, "worker.test");
+  assert.deepEqual(requests, [
+    { host: "0.0.0.0", lan_ip: ip, port: 1455, domain: "worker.test" },
+    { host: "127.0.0.1", port: 1455, domain: "worker.test" },
+  ]);
+  const link = "tg://proxy?server=127.0.0.1&port=1455&secret=ddtest";
+  const status = { link, host: "0.0.0.0", running: true, lan: { ip } };
+  assert.equal(phoneProxyLink(status), "https://t.me/proxy?server=192.168.10.5&port=1455&secret=ddtest");
+  assert.equal(status.link, link);
+  for (const patch of [{ running: false }, { lan: null }, { host: "127.0.0.1" }, { link: "" }]) {
+    assert.equal(phoneProxyLink({ ...status, ...patch }), "");
+  }
+});
+
 test("WARP distinguishes token errors from missing rights, and proxy needs no elevation", async () => {
   let root = null;
   let prompts = 0;

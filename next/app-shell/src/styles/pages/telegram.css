@@ -34,6 +34,68 @@
   }
 }
 
+.tg-phone {
+  display: grid;
+  gap: 14px;
+  margin-bottom: 18px;
+  padding: 18px 22px;
+}
+
+.tg-phone__head {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 14px;
+  overflow-wrap: anywhere;
+}
+
+.tg-phone__head > svg {
+  color: var(--accent);
+}
+
+.tg-phone__setup {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px 14px;
+  flex-wrap: wrap;
+}
+
+.tg-phone__setup .field {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.tg-phone__setup .btn {
+  min-height: 42px;
+}
+
+.tg-phone__setup :is(.hint, .notice) {
+  flex-basis: 100%;
+}
+
+.tg-qr__body {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  margin-top: 16px;
+  color: var(--text-dim);
+  max-width: 700px;
+}
+
+.tg-qr__body svg {
+  flex: none;
+  border-radius: var(--r-sm);
+}
+
+.tg-qr__body h3 {
+  color: var(--text);
+  font-size: 16px;
+}
+
+.tg-qr__body p {
+  margin-top: 8px;
+}
+
 .tg-fields {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 120px;
