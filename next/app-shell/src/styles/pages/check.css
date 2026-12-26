@@ -140,8 +140,44 @@
  * Переключатель вкладок диагностики и панели глубокой проверки / сети.
  * ------------------------------------------------------------------------- */
 
-.check-tabs {
-  margin-bottom: 18px;
+.strategy-check {
+  display: grid;
+  gap: 14px;
+  overflow-wrap: anywhere;
+}
+
+.strategy-check .hint { margin: 0; color: var(--text-dim); }
+.strategy-check__list { list-style: none; margin: 0; padding: 0; }
+.strategy-check__status, .strategy-check__list li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+}
+.strategy-check__list li {
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+}
+.strategy-check__list li:first-child { padding-top: 0; }
+.strategy-check__rank {
+  background: var(--surface-2);
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  font-weight: 650;
+}
+.strategy-check__list li:first-child .strategy-check__rank { color: var(--accent); background: var(--accent-soft); }
+.strategy-check__list small { display: block; color: var(--text-dim); margin-top: 4px; font-size: 12px; }
+
+@media (min-width: 840px) and (max-width: 1100px) {
+  .check-layout { grid-template-columns: minmax(0, 1fr) 320px; }
+  .check-layout .layout__side { position: sticky; }
+}
+@media (max-width: 839px) {
+  .check-layout .layout__side { order: -1; }
 }
 
 .check-tabs .segmented {

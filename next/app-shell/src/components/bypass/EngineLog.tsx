@@ -99,7 +99,7 @@ export function EngineLog({ model }: { model: BypassModel }) {
             stickRef.current = el.scrollTop + el.clientHeight >= el.scrollHeight - 24;
           }}
         >
-          {model.logLines.length > 0 ? model.logLines.join("\n") : "Журнал пуст — включите обход, чтобы увидеть вывод."}
+          {model.logLines.length > 0 ? model.logLines.join("\n") : "Журнал пуст."}
         </pre>
       </div>
       {model.dropped !== null && <p className="hint">Пропущено старых строк: {model.dropped}</p>}

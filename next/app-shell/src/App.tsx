@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { fetchTgProxy, startTgProxy } from "./api";
 import { BypassPage } from "./components/bypass/BypassPage";
+import { useBypass } from "./components/bypass/useBypass";
 import { CheckPage } from "./components/check/CheckPage";
 import { toggleSavedWarp } from "./components/cloudflare/useCloudflareWarp";
 import { Notice } from "./components/ui/Notice";
@@ -23,6 +24,7 @@ export function App() {
   const engine = useEngineStatus();
   const [startRequested, setStartRequested] = useState(false);
   const [startupErrors, setStartupErrors] = useState<string[]>([]);
+  const bypass = useBypass(startRequested, () => setStartRequested(false), page === "bypass");
   const warpPending = useRef(false);
 
   const [requesting, setRequesting] = useState(false);
@@ -121,10 +123,10 @@ export function App() {
               ))}
             </div>
           )}
-          <BypassPage visible={page === "bypass"} startRequested={startRequested} onConsumed={() => setStartRequested(false)} />
+          {page === "bypass" && <BypassPage model={bypass} />}
           {page === "hosts" && <HostsPage />}
           {page === "cloudflare" && <CloudflarePage />}
-          {page === "check" && <CheckPage onNavigate={setPage} />}
+          {page === "check" && <CheckPage bypass={bypass} onNavigate={setPage} />}
           {page === "logs" && <LogsPage />}
           {page === "dns" && <DnsPage />}
           {page === "telegram" && <TelegramPage />}

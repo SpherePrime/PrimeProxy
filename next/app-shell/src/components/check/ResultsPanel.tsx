@@ -111,7 +111,7 @@ export function ResultsPanel({ model, fixableCount, onFix }: ResultsPanelProps) 
 
           {model.finished && fixableCount > 0 && (
             <button type="button" className="btn btn--light btn--block fix-btn" onClick={onFix}>
-              Выбрать профили для заблокированных · {fixableCount}
+              Выбрать профили · {fixableCount}
               <IconArrowRight size={14} />
             </button>
           )}
@@ -130,13 +130,11 @@ export function ResultsPanel({ model, fixableCount, onFix }: ResultsPanelProps) 
           </ul>
         </>
       ) : model.running ? (
-        <EmptyState title="Проверяю домены" loading>
-          Результаты появляются по мере готовности.
-        </EmptyState>
+        <EmptyState title="Проверяю сайты" loading />
       ) : model.finished ? (
         <EmptyState title="Ответов нет">Выберите другие домены и запустите ещё раз.</EmptyState>
       ) : (
-        <EmptyState title="Ещё не проверялось">Совет: проверьте с выключенным и включённым обходом.</EmptyState>
+        <EmptyState title="Результатов пока нет" />
       )}
     </Panel>
   );

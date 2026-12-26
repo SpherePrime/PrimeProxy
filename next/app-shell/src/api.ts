@@ -257,8 +257,8 @@ export async function startWs(
   return data;
 }
 
-export async function stopWs(): Promise<{ ok: boolean }> {
-  const response = await fetch(`${BASE}/api/ws/stop`, { method: "POST", signal: AbortSignal.timeout(10000) });
+export async function stopWs(pid?: number): Promise<{ ok: boolean }> {
+  const response = await fetch(`${BASE}/api/ws/stop${pid === undefined ? "" : `?pid=${pid}`}`, { method: "POST", signal: AbortSignal.timeout(10000) });
   if (!response.ok) throw await errorFrom(response);
   const data = await response.json();
   if (!data.ok) throw new Error(data.error || "Ядро не подтвердило остановку движка.");
@@ -317,7 +317,7 @@ export async function fetchCheckSites(
 
 export async function probeSites(
   domains: string[],
-  options: { timeoutMs?: number; attempts?: number } = {},
+  options: { timeoutMs?: number; attempts?: number; finishBatch?: boolean } = {},
   progress?: (results: SiteCheckResult[]) => void,
   signal?: AbortSignal,
 ): Promise<SiteCheckResult[]> {
@@ -333,7 +333,7 @@ export async function probeSites(
     const deadline = Date.now() + limit;
     for (;;) {
       await new Promise((resolve) => setTimeout(resolve, interval));
-      signal?.throwIfAborted();
+      if (!options.finishBatch) signal?.throwIfAborted();
       const check = await fetchCheckStatus();
       if (check.started_at !== job.started_at) throw new Error("Уже начата другая проверка сайтов.");
       if (check.done) {

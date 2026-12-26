@@ -1506,12 +1506,18 @@ fn preset_label(names: &[String], sites: &[CustomSite]) -> String {
     labels.join(" + ")
 }
 
-/// Остановка обхода: `POST /api/ws/stop` → `200 {"ok":true}`.
-///
-/// Идемпотентна: если демон не запущен, всё равно убирается nft-таблица.
-/// Без живого `privd` — 409 (убить процесс и снять правила нечем).
-pub async fn stop(State(state): State<WsState>) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let answer = tokio::task::spawn_blocking(move || stop_sync(&state))
+#[derive(Deserialize)]
+pub struct StopQuery {
+    pid: Option<u32>,
+}
+
+/// Остановка обхода: `POST /api/ws/stop[?pid=N]` → `200 {"ok":true}`.
+/// Без `pid` идемпотентна. С `pid` останавливает только указанный запуск.
+pub async fn stop(
+    State(state): State<WsState>,
+    Query(query): Query<StopQuery>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let answer = tokio::task::spawn_blocking(move || stop_sync(&state, query.pid))
         .await
         .map_err(|error| {
             (
@@ -1523,7 +1529,7 @@ pub async fn stop(State(state): State<WsState>) -> Result<Json<Value>, (StatusCo
 }
 
 /// Синхронная начинка остановки.
-fn stop_sync(state: &WsState) -> Result<Value, (StatusCode, Json<Value>)> {
+fn stop_sync(state: &WsState, expected_pid: Option<u32>) -> Result<Value, (StatusCode, Json<Value>)> {
     state.inner.executor.ping().map_err(|_error| {
         (
             StatusCode::CONFLICT,
@@ -1536,6 +1542,12 @@ fn stop_sync(state: &WsState) -> Result<Value, (StatusCode, Json<Value>)> {
         .controller
         .lock()
         .expect("контроллер не отравлен");
+    if expected_pid.is_some() && controller.as_ref().and_then(|r| r.pid) != expected_pid {
+        return Err(ws_error(
+            StatusCode::CONFLICT,
+            "Запуск уже изменился или завершён".to_string(),
+        ));
+    }
     if let Some(running) = controller.as_ref() {
         if let Some(pid) = running.pid {
             let result = state.inner.executor.kill(pid);
@@ -2767,6 +2779,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stop_with_pid_only_stops_the_matching_run() {
+        let executor = FakeExecutor::new();
+        let router = crate::router(app_with(&executor, &repo_resources()));
+        let (code, _) = post_json(router.clone(), "/api/ws/stop?pid=4242", "").await;
+        assert_eq!(code, StatusCode::CONFLICT);
+        let (code, body) = post_json(
+            router.clone(),
+            "/api/ws/start",
+            r#"{"names":["general ALT"],"system_wide":true}"#,
+        )
+        .await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+        assert_eq!(body["pid"], 4242);
+        let (code, _) = post_json(router.clone(), "/api/ws/stop?pid=42", "").await;
+        assert_eq!(code, StatusCode::CONFLICT);
+        assert!(executor.killed.lock().unwrap().is_empty());
+        assert_eq!(*executor.delete_calls.lock().unwrap(), 0);
+        let (_, status) = get(router.clone(), "/api/ws/status").await;
+        assert_eq!(status["pid"], 4242);
+        let (code, _) = post_json(router, "/api/ws/stop?pid=4242", "").await;
+        assert_eq!(code, StatusCode::OK);
+        assert_eq!(*executor.killed.lock().unwrap(), vec![4242]);
+        assert_eq!(*executor.delete_calls.lock().unwrap(), 1);
+    }
+
+    #[tokio::test]
     async fn failed_stop_preserves_running_process_for_retry() {
         let executor = FakeExecutor::new();
         let app = app_with(&executor, &repo_resources());
@@ -2894,12 +2932,14 @@ mod tests {
         )
         .await;
         let mut variants = std::collections::HashSet::new();
+        let mut names = std::collections::HashSet::new();
         for entry in catalog["presets"].as_array().unwrap() {
             let name = &entry["name"];
             if !entry["strategy"].as_bool().unwrap() {
                 continue;
             }
             assert_ne!(name, "ALL TCP & UDP v2");
+            names.insert(name.as_str().unwrap());
             assert!(!entry["description"].as_str().unwrap().is_empty());
             let executor = FakeExecutor::new();
             let router = crate::router(app_with(&executor, &resources));
@@ -2907,7 +2947,10 @@ mod tests {
             let (code, body) = post_json(router.clone(), "/api/ws/start", &request.to_string()).await;
             assert_eq!(code, StatusCode::OK, "{body}");
             let text = launched_config(&executor);
-            for forbidden in ["--hostlist", "--ipset", "--wf-raw", "--lua-desync=pass", "--payload=all", "--filter-l7=stun"] {
+            for forbidden in [
+                "--hostlist", "--ipset", "--wf-raw", "--lua-desync=pass", "--payload=all",
+                "--filter-l7=stun", "--lua-desync=syndata", "game_active", "--filter-udp=*",
+            ] {
                 assert!(!text.contains(forbidden), "{name}: {text}");
             }
             if cfg!(windows) {
@@ -2930,6 +2973,9 @@ mod tests {
                 assert!(block.contains("--out-range="));
                 assert!(block.contains("--lua-desync="));
             }
+            for file in text.lines().filter_map(|line| line.split_once("@bin/")) {
+                assert!(Path::new(&resources).join("bin").join(file.1).is_file(), "{file:?}");
+            }
             assert!(variants.insert(text), "повтор стратегии {name}");
             let (_, status) = get(router, "/api/ws/status").await;
             assert_eq!(status["names"], json!([name]));
@@ -2937,7 +2983,51 @@ mod tests {
             assert_eq!(status["game_filter"], true);
             assert_eq!(status["custom_sites"], json!([]));
         }
-        assert_eq!(variants.len(), 10);
+        assert_eq!(variants.len(), 54, "{names:?}");
+        for number in 1..=13 {
+            let family = format!("general ALT{number}");
+            assert!(names.iter().any(|name| {
+                *name == family || name.starts_with(&format!("{family} "))
+            }), "{family}");
+        }
+        for name in [
+            "general ALT", "general ALT1 1.9.9 (game filter)", "general ALT1 1.10.3 (game filter)",
+            "general ALT9 1.9.5", "general EXP 1.10.3 (game filter)", "general SIMPLE FAKE",
+            "general SIMPLE FAKE ALT", "general SIMPLE FAKE ALT2", "general FAKE TLS AUTO",
+            "general FAKE TLS AUTO v2", "general FAKE TLS AUTO ALT", "general FAKE TLS AUTO ALT2",
+            "general FAKE TLS AUTO ALT3", "slow split", "slow disorder",
+        ] {
+            assert!(names.contains(name), "{name}");
+        }
+        for name in [
+            "general ALT2 + syndata", "general ALT9 1.9.4", "general ALT7 1.9.9 (game filter)",
+            "general ALT12 1.9.9 (game filter)", "general EXP 1.10.0 (game filter)",
+        ] {
+            assert!(!names.contains(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn versioned_profiles_reject_unreviewed_actions_and_apply_domain_scope() {
+        let resources = repo_resources();
+        let name = "general ALT13 1.10.3 (game filter)";
+        let source = std::fs::read_to_string(preset_path(&resources, name).unwrap()).unwrap();
+        let tampered = source.replace("hostfakesplit:host=mail.ru", "untrusted:host=mail.ru");
+        assert!(Strategy::from_preset(name, &tampered).is_none());
+        let site = CustomSite {
+            name: name.to_string(),
+            domains: vec!["example.org".to_string()],
+        };
+        for entry in list_presets(&presets_dir(&resources)).iter().filter(|p| p.strategy) {
+            let strategy = Strategy::load(&resources, &entry.name).unwrap();
+            let rendered = strategy.render(1, Some(&site));
+            let args = apply_game_filter_to_args(&launch_args_from_preset_text(&rendered));
+            assert_eq!(args.iter().filter(|arg| *arg == "--new").count(), 2);
+            for block in args.split(|arg| arg == "--new") {
+                assert!(block.iter().any(|arg| arg == "--hostlist-domains=example.org"));
+                assert!(block.iter().any(|arg| arg.starts_with("--lua-desync=")));
+            }
+        }
     }
 
     #[tokio::test]

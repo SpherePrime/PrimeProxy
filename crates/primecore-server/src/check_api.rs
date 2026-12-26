@@ -167,6 +167,7 @@ static SHARED_CLIENT: std::sync::OnceLock<Result<reqwest::blocking::Client, Stri
 fn build_blocking_client() -> Result<reqwest::blocking::Client, String> {
     reqwest::blocking::Client::builder()
         .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+        .pool_max_idle_per_host(0)
         .connect_timeout(PROBE_TIMEOUT)
         .timeout(PROBE_TIMEOUT)
         .redirect(reqwest::redirect::Policy::limited(5))
@@ -174,8 +175,8 @@ fn build_blocking_client() -> Result<reqwest::blocking::Client, String> {
         .map_err(|error| format!("клиент HTTPS не собрался: {error}"))
 }
 
-/// Живые руки: общий `reqwest::blocking::Client` (сертификаты корней и пул
-/// соединений переиспользуются между доменами), GET `https://<домен>/`,
+/// Переиспользуем корневые сертификаты, но не соединения: между пробами
+/// может смениться стратегия. GET `https://<домен>/`,
 /// таймаут 5 с, [`ATTEMPTS`] попытки с паузой.
 ///
 /// Клиент инициализируется лениво через [`std::sync::OnceLock`] только при

@@ -692,7 +692,7 @@
     color var(--t-mid) var(--ease);
 }
 
-.segmented__item:hover:not(:disabled) {
+.segmented__item:hover:not(:disabled, .is-active) {
   color: var(--text);
 }
 

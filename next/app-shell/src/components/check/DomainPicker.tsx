@@ -18,8 +18,7 @@ export function DomainPicker({ model }: { model: SiteCheckModel }) {
 
   return (
     <Panel
-      title="Что проверяем"
-      note="Каждый сервис открывается напрямую из вашей сети. В системе ничего не меняется."
+      title="Сайты"
       meta={
         <button type="button" className="btn btn--ghost btn--sm" onClick={model.toggleAll} disabled={model.running}>
           {model.allSelected ? "Снять все" : "Выбрать все"}

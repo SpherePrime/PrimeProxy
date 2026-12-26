@@ -25,6 +25,7 @@ import { CustomServiceModal } from "./CustomServiceModal";
 import { ExclusionPickerModal } from "./ExclusionPickerModal";
 import { categorizeProfiles, isEnabled, isGameTarget, ProfileMode } from "./presetCatalog";
 import { ProfileTile } from "./ProfileTile";
+import { strategyLabel } from "./strategyCheck";
 import type { BypassModel } from "./useBypass";
 
 function formatCountdown(seconds: number): string {
@@ -55,7 +56,7 @@ function AutoSmartCard({
             <h3 className="auto-smart__title">Проверка доступности</h3>
           </div>
           <p className="auto-smart__desc">
-            Каждые {model.checkIntervalMinutes} мин. проверяем сайты. Для недоступных подбираем профиль и DNS, остальные открываются напрямую.
+            Проверяем сайты каждые {model.checkIntervalMinutes} мин. Для недоступных подбираем профиль и DNS.
           </p>
 
           <div className="auto-smart__stats">
@@ -83,7 +84,7 @@ function AutoSmartCard({
               </span>
             )}
             <span className="chip chip--sm">
-              Следующая проверка через {formatCountdown(model.nextCheckSeconds)}
+              Следующая через {formatCountdown(model.nextCheckSeconds)}
             </span>
           </div>
 
@@ -99,7 +100,7 @@ function AutoSmartCard({
                 Резервный туннель WARP
               </span>
               <span className="auto-smart__option-desc">
-                Если ни один профиль не подошёл, направлять трафик сервиса через Cloudflare WARP.
+                Использовать WARP, если профили не помогли.
               </span>
             </div>
             <Switch
@@ -114,7 +115,7 @@ function AutoSmartCard({
             <div className="auto-smart__exclusions-head">
               <span className="auto-smart__exclusions-label">
                 <IconShieldCheck size={14} />
-                <span>Исключения (не обходить)</span>
+                <span>Исключения</span>
               </span>
               <button
                 type="button"
@@ -160,7 +161,7 @@ function AutoSmartCard({
               </div>
             ) : (
               <span className="auto-smart__exclusions-empty">
-                Нет исключений — при автоподборе проверяются все сервисы каталога.
+                Нет исключений
               </span>
             )}
           </div>
@@ -182,8 +183,8 @@ function AutoSmartCard({
                 {model.autoRunning
                   ? `Проверяю ${model.autoProgress.done}/${model.autoProgress.total}…`
                   : model.running
-                    ? "Переподбор конфигов, DNS и WARP"
-                    : "Проверить и подобрать сейчас"}
+                    ? "Подобрать заново"
+                    : "Подобрать и включить"}
               </span>
             </button>
           </div>
@@ -204,7 +205,7 @@ function ProfileGrid({ model }: { model: BypassModel }) {
         <SearchBox
           value={model.search}
           onChange={model.setSearch}
-          placeholder="Найти сервис по названию или домену…"
+          placeholder="Сервис или домен"
         />
 
         <div className="profiles-toolbar__actions">
@@ -219,7 +220,7 @@ function ProfileGrid({ model }: { model: BypassModel }) {
             <span>
               {model.autoRunning
                 ? `Проверяю ${model.autoProgress.done}/${model.autoProgress.total}…`
-                : "Автоопределение блокировок"}
+                : "Найти блокировки"}
             </span>
           </button>
           <button
@@ -276,15 +277,14 @@ function ProfileGrid({ model }: { model: BypassModel }) {
 }
 
 function SystemStrategies({ model }: { model: BypassModel }) {
-  const query = model.search.trim().toLowerCase();
-  const items = model.strategies.filter((s) => `${s.name} ${s.description}`.toLowerCase().includes(query));
+  const query = model.search.toLowerCase().replace(/\s+/g, "");
+  const items = model.strategies.filter(s => s.name.toLowerCase().replace(/\s+/g, "").includes(query));
   return (
     <section className="strategy-picker">
       <div className="site-toolbar">
-        <h3 className="auto-smart__title">Стратегия для всей системы</h3>
-        <SearchBox value={model.search} onChange={model.setSearch} placeholder="Найти стратегию…" />
+        <h3 className="auto-smart__title">Стратегии <span className="chip chip--sm">{items.length}</span></h3>
+        <SearchBox value={model.search} onChange={model.setSearch} placeholder="Поиск по названию" />
       </div>
-      <p className="site-note">Выберите одну стратегию для всех сайтов и приложений. Она обрабатывает HTTP, HTTPS и QUIC на портах 80 и 443 без списков сайтов. Настройки DNS не меняются.</p>
       {!model.strategies.length ? (
         <EmptyState title="Нет совместимых стратегий">Проверьте файлы пресетов и версию ядра.</EmptyState>
       ) : !items.length ? (
@@ -292,11 +292,11 @@ function SystemStrategies({ model }: { model: BypassModel }) {
       ) : (
         <div className="strategy-grid">
           {items.map(({ name, description }) => (
-            <button type="button" className="strategy-option" key={name}
+            <button type="button" className="strategy-option" key={name} title={`${name}\n${description}`}
               aria-pressed={model.systemStrategy === name} disabled={model.busy || model.running}
               onClick={() => model.chooseStrategy(name)}>
               <span className="strategy-mark">{model.systemStrategy === name && <IconCheck size={13} />}</span>
-              <span><strong>{name}</strong>{description && description !== name && <small>{description}</small>}</span>
+              <strong>{strategyLabel(name)}</strong>
             </button>
           ))}
         </div>
@@ -319,7 +319,7 @@ function MySites({ model, onAdd, onEdit }: {
   const [message, setMessage] = useState<{ ok: boolean; text: string }>();
   const auto = model.effectiveMode === "auto";
   const locked = Boolean(model.siteError) || model.running || model.busy || model.autoRunning;
-  const options = model.strategies.map(({ name }) => ({ label: name, value: name }));
+  const options = model.strategies.map(({ name }) => ({ label: strategyLabel(name), value: name }));
   const sites = model.customServices.filter((s) => matchesSite(s, model.search));
   return (
     <section className="my-sites" aria-label="Мои сайты">
@@ -349,9 +349,9 @@ function MySites({ model, onAdd, onEdit }: {
           </button>
         </div>
       </div>
-      {model.siteError ? <Notice tone="warn">{model.siteError} Кнопка «Экспорт» сохранит исходный файл.</Notice> : <p className="site-note">{locked ? "Для изменения списка остановите обход или дождитесь окончания проверки."
-        : auto ? "Добавьте ссылку или домен. Автоподбор проверит сайты и подберёт стратегию для недоступных. Выбрать её вручную можно в режиме «Выборочно»."
-        : "Добавьте ссылку или домен. У каждого сайта своя стратегия и переключатель. Изменения применятся при включении обхода."}</p>}
+      {model.siteError ? <Notice tone="warn">{model.siteError} «Экспорт» сохранит исходный файл.</Notice> : locked && (
+        <p className="site-note">Для редактирования остановите обход или проверку.</p>
+      )}
       {message && <Notice tone={message.ok ? "ok" : "warn"} actions={<button type="button" className="btn btn--ghost btn--xs" onClick={() => setMessage(undefined)}>Закрыть</button>}>{message.text}</Notice>}
       {sites.map((site) => {
         const group = model.specificGroups.find((g) => g.target === site.name);
@@ -365,7 +365,7 @@ function MySites({ model, onAdd, onEdit }: {
               {site.name === site.domains.join(", ") ? null : <span>{site.domains.join(", ") || "Добавьте домены для обхода"}</span>}
             </div>
             {protectedGame ? <span className="chip chip--sm">Игровой фильтр</span> : !group ? <span className="chip chip--sm">Не настроено</span> : auto ? (
-              <span className="chip chip--sm">{excluded ? "Исключён" : model.warpFallbackTargets.includes(site.name) ? "WARP" : active ? model.chosenFor(group) : "Автоподбор"}</span>
+              <span className="chip chip--sm">{excluded ? "Исключён" : model.warpFallbackTargets.includes(site.name) ? "WARP" : active ? strategyLabel(model.chosenFor(group)) : "Автоподбор"}</span>
             ) : (
               <Dropdown size="sm" label={`Стратегия: ${site.name}`} value={model.chosenFor(group)} options={options}
                 disabled={locked} onChange={(name) => void model.selectPreset(site.name, name)} />
@@ -461,7 +461,6 @@ export function ProfilesPanel({ model }: { model: BypassModel }) {
         isOpen={modalOpen}
         onClose={() => setModalOpen(false)}
         service={editingService}
-        auto={model.effectiveMode === "auto"}
       />
 
       <ExclusionPickerModal

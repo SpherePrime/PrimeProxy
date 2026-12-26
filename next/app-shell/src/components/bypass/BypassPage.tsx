@@ -4,13 +4,10 @@ import { BypassHero } from "./BypassHero";
 import { EngineLog } from "./EngineLog";
 import { LaunchPanel } from "./LaunchPanel";
 import { ProfilesPanel } from "./ProfilesPanel";
-import { useBypass } from "./useBypass";
+import type { BypassModel } from "./useBypass";
 import "../../styles/pages/bypass.css";
 
-export function BypassPage({ visible, startRequested, onConsumed }: { visible: boolean; startRequested: boolean; onConsumed: () => void }) {
-  const model = useBypass(startRequested, onConsumed, visible);
-  if (!visible) return null;
-
+export function BypassPage({ model }: { model: BypassModel }) {
   return (
     <div className="page">
       <div className="notices">
@@ -22,7 +19,7 @@ export function BypassPage({ visible, startRequested, onConsumed }: { visible: b
           <Notice tone="error">{model.status.privilege_error || "Не удалось определить права ядра."}</Notice>
         )}
         {model.isWindows && model.status?.root === false && !model.running && !elevationBridge()?.restricted && !model.error && (
-          <Notice tone="hint">При включении Windows запросит права администратора для драйвера WinDivert.</Notice>
+          <Notice tone="hint">Для запуска Windows запросит права администратора.</Notice>
         )}
       </div>
 

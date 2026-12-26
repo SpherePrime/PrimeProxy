@@ -1,5 +1,6 @@
 import { MetaGrid } from "../ui/MetaGrid";
 import { PowerButton } from "../ui/PowerButton";
+import { strategyLabel } from "./strategyCheck";
 import type { BypassModel } from "./useBypass";
 
 function targetSummary(model: BypassModel): string {
@@ -11,7 +12,7 @@ function targetSummary(model: BypassModel): string {
 
 function stateCopy(model: BypassModel) {
   if (model.offline) {
-    return { word: <>Нет связи</>, note: "Ядро не отвечает. Проверьте, запущен ли primecore-server." };
+    return { word: <>Нет связи</>, note: "Ядро не отвечает. Повторяем подключение…" };
   }
   if (!model.status || !model.presets.length) {
     return { word: <>Подключение…</>, note: "Проверяем ядро и загружаем профили." };
@@ -19,8 +20,11 @@ function stateCopy(model: BypassModel) {
   if (model.elevating) {
     return {
       word: <>Подтвердите права…</>,
-      note: "Windows спрашивает разрешение. После подтверждения приложение перезапустится с правами администратора.",
+      note: "После подтверждения PrimeBypass перезапустится.",
     };
+  }
+  if (model.strategyProgress) {
+    return { word: <>Подбор стратегий</>, note: model.strategyProgress.applying ? "Применяем стратегию…" : "Возвращаем прежние настройки…" };
   }
   if (model.benchmarkingTarget) {
     return { word: <>Живой тест…</>, note: `Проверяем профили для ${model.benchmarkingTarget}.` };
@@ -37,15 +41,15 @@ function stateCopy(model: BypassModel) {
   if (model.autoRunning) {
     return {
       word: <>Проверяю сервисы…</>,
-      note: `Авто-подбор: проверено ${model.autoProgress.done} из ${model.autoProgress.total}. Ищу оптимальные профили${model.excludeGames ? " (игры не затрагиваются)" : ""}.`,
+      note: `Проверено: ${model.autoProgress.done} из ${model.autoProgress.total}.`,
     };
   }
   if (model.effectiveMode === "system") {
     return {
       word: model.running ? <>Обход <em>включён</em></> : <>Обход выключен</>,
       note: model.systemStrategy
-        ? `${model.running ? "Работает" : "Выбрана"} стратегия «${model.systemStrategy}» для веб-трафика всей системы.`
-        : "Выберите стратегию для всей системы в профилях обхода.",
+        ? `Стратегия: ${strategyLabel(model.systemStrategy)}`
+        : "Стратегия не выбрана.",
     };
   }
   if (model.running) {
@@ -57,7 +61,7 @@ function stateCopy(model: BypassModel) {
       ),
       note:
         model.effectiveMode === "auto"
-          ? `Автоподбор профилей для сервисов: ${model.autoBlockedCount}. Остальные подключения идут напрямую.`
+          ? `С обходом: ${model.autoBlockedCount}. Остальные — напрямую.`
           : `Работает: ${targetSummary(model)}.`,
     };
   }
@@ -65,10 +69,10 @@ function stateCopy(model: BypassModel) {
     word: <>Обход выключен</>,
     note:
       model.effectiveMode === "auto"
-        ? "Проверим доступность сайтов и подберём профили для тех, которые не открываются напрямую."
+        ? "Подберём профили для недоступных сайтов."
         : model.enabledTargets.length
-          ? `Нажмите «Включить», чтобы применить обход для: ${targetSummary(model)}.`
-          : "Выберите сервисы ниже или добавьте домен в разделе «Мои сайты».",
+          ? `Выбрано: ${targetSummary(model)}.`
+          : "Выберите сервисы или добавьте сайт.",
   };
 }
 
@@ -88,7 +92,7 @@ export function BypassHero({ model }: { model: BypassModel }) {
       />
 
       <div className="hero__state">
-        <span className="eyebrow">Обход ({model.status?.engine ?? "winws2"})</span>
+        <span className="eyebrow">PrimeBypass</span>
         <h1 className="hero__word" aria-live="polite">
           {copy.word}
         </h1>
@@ -110,7 +114,7 @@ export function BypassHero({ model }: { model: BypassModel }) {
             },
             {
               label: "Движок",
-              value: !model.status ? "—" : model.running ? `PID ${model.status.pid ?? "—"}` : "выключен",
+              value: model.status?.engine ?? "—",
               tone: model.running ? "tone-ok" : "tone-mute",
             },
             { label: "Права", value: rightsLabel, tone: rightsTone },

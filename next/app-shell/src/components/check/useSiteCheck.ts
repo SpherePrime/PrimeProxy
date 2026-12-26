@@ -44,14 +44,15 @@ export function useSiteCheck() {
     });
   };
 
-  const selectedCount = allAvailableDomains.filter((domain) => checked[domain]).length;
+  const selectedDomains = allAvailableDomains.filter((domain) => checked[domain]);
+  const selectedCount = selectedDomains.length;
   const allSelected = selectedCount === allAvailableDomains.length;
 
   const toggleAll = () =>
     setChecked(Object.fromEntries(allAvailableDomains.map((domain) => [domain, !allSelected])));
 
   async function run() {
-    const domains = allAvailableDomains.filter((domain) => checked[domain]);
+    const domains = selectedDomains;
     if (domains.length === 0) {
       setError("Отметьте хотя бы один домен");
       return;
@@ -85,6 +86,7 @@ export function useSiteCheck() {
     toggleAll,
     allSelected,
     selectedCount,
+    selectedDomains,
     running,
     finished,
     results,

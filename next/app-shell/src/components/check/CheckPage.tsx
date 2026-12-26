@@ -1,4 +1,6 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import type { BypassModel } from "../bypass/useBypass";
+import { StrategyPanel } from "./StrategyPanel";
 import { targetForDomain } from "../bypass/presetCatalog";
 import type { PageId } from "../shell/pages";
 import { Notice } from "../ui/Notice";
@@ -10,17 +12,20 @@ import { ResultsPanel } from "./ResultsPanel";
 import { useSiteCheck } from "./useSiteCheck";
 import "../../styles/pages/check.css";
 
-type CheckTab = "sites" | "deep" | "network";
+type CheckTab = "sites" | "strategies" | "deep" | "network";
 
 const CHECK_TABS = [
-  { value: "sites" as const, label: "Доступность сервисов" },
-  { value: "deep" as const, label: "Глубокая проверка CDN" },
-  { value: "network" as const, label: "Буферблоат и игры" },
+  { value: "sites" as const, label: "Доступность" },
+  { value: "strategies" as const, label: "Подбор стратегий" },
+  { value: "deep" as const, label: "CDN" },
+  { value: "network" as const, label: "Сеть и игры" },
 ];
 
-export function CheckPage({ onNavigate }: { onNavigate: (page: PageId) => void }) {
+export function CheckPage({ onNavigate, bypass }: { onNavigate: (page: PageId) => void; bypass: BypassModel }) {
   const model = useSiteCheck();
-  const [tab, setTab] = useState<CheckTab>("sites");
+  const [tab, setTab] = useState<CheckTab>(bypass.strategyProgress ? "strategies" : "sites");
+  const checking = Boolean(bypass.strategyProgress);
+  useEffect(() => bypass.cancelStrategyCheck, [bypass.cancelStrategyCheck]);
 
   const fixTargets = useMemo(() => {
     const targets = model.blocked
@@ -36,30 +41,24 @@ export function CheckPage({ onNavigate }: { onNavigate: (page: PageId) => void }
 
   return (
     <div className="page">
-      <PageHead
-        eyebrow="Диагностика"
-        title={
-          <>
-            Что <em>заблокировано</em>
-          </>
-        }
-        lead="Прямая проверка доступности сервисов, CDN-поддоменов, буферблоата и игрового пинга из вашей сети."
-      />
+      <PageHead eyebrow="Диагностика" title={<>Проверка <em>сети</em></>} actions={
+        <div className="check-tabs">
+          <Segmented value={tab} options={CHECK_TABS.map(option => ({ ...option, disabled: (checking || model.running) && option.value !== tab }))} onChange={setTab} label="Режимы диагностики" />
+        </div>
+      } />
 
-      <div className="check-tabs">
-        <Segmented value={tab} options={CHECK_TABS} onChange={setTab} label="Режимы диагностики" />
-      </div>
-
-      {tab === "sites" ? (
+      {tab === "sites" || tab === "strategies" ? (
         <>
-          <div className="notices">{model.error && <Notice tone="error">{model.error}</Notice>}</div>
+          {tab === "sites" && model.error && <Notice tone="error">{model.error}</Notice>}
 
-          <div className="layout">
+          <div className="layout check-layout">
             <div className="layout__main">
-              <DomainPicker model={model} />
+              <DomainPicker model={{ ...model, running: checking || model.running }} />
             </div>
             <aside className="layout__side layout__side--sticky">
-              <ResultsPanel model={model} fixableCount={fixTargets.length} onFix={enableProfiles} />
+              {tab === "strategies" ? (
+                <StrategyPanel bypass={bypass} domains={model.selectedDomains} onSelected={() => onNavigate("bypass")} />
+              ) : <ResultsPanel model={model} fixableCount={fixTargets.length} onFix={enableProfiles} />}
             </aside>
           </div>
         </>

@@ -229,7 +229,7 @@ export function DeepDiagnosticPanel({ mode }: DeepDiagnosticPanelProps) {
       <div className="deep-diag">
         <Panel
           title="Глубокая проверка CDN"
-          note="Проверяет основной сайт, API-шлюзы и CDN-поддомены по отдельности — помогает выявить скрытую блокировку статики или видеопотоков."
+          note="Отвечают ли сайт, API и серверы контента."
           meta={
             deepResult ? (
               <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>

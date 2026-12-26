@@ -57,6 +57,7 @@ import {
   reportProfileFailure,
   setActiveProfileInTop5,
 } from "./profileRanking";
+import { applyStrategy, compareStrategies, restoreSession, strategyCatalog, StrategyReport } from "./strategyCheck";
 import { readSiteCatalog } from "./customServices";
 import {
   benchmarkAllDnsForDomains,
@@ -104,11 +105,6 @@ function findServiceMatch(target: string) {
       normalizeServiceKey(s.title) === key ||
       normalizeServiceKey(s.id) === key,
   );
-}
-
-function restoreSession(previous: WsStatus, port: number, mode: HostlistMode, gameFilter: boolean) {
-  return startWs({ ...previous, names: previous.names ?? [] }, previous.qnum ?? port,
-    previous.hostlist_mode ?? mode, previous.game_filter ?? gameFilter);
 }
 
 export function useBypass(startRequested: boolean, onConsumed: () => void, visible: boolean) {
@@ -165,7 +161,11 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
     return () => window.removeEventListener("pp:sites-changed", reloadCustomServices);
   }, [reloadCustomServices]);
 
-  const strategies = useMemo(() => presets.filter((p) => p.strategy), [presets]);
+  const strategyController = useRef<AbortController>();
+  const [strategyProgress, setStrategyProgress] = useState<{ index: number; name: string; cancelling?: boolean; applying?: boolean }>();
+  const [strategyReport, setStrategyReport] = useState<StrategyReport>();
+  const [strategyError, setStrategyError] = useState("");
+  const strategies = useMemo(() => strategyCatalog(presets), [presets]);
   const systemStrategy = status?.running && status.system_wide ? status.names?.[0]
     : savedStrategy ? strategies.find((p) => p.name === savedStrategy)?.name : strategies[0]?.name;
   function chooseStrategy(name: string) {
@@ -475,7 +475,7 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
       try {
         const snapshot = await fetchWsStatus();
         if (!alive) return;
-        setStatus(snapshot);
+        if (!strategyController.current) setStatus(snapshot);
         if (!initialized) {
           const [list, rights] = await Promise.all([fetchPresets(), snapshot.platform === "windows" ? null : fetchPrivilege()]);
           if (!alive) return;
@@ -714,7 +714,7 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
 
   const benchmarkTop5 = useCallback(
     async (target: string) => {
-      if (benchmarkingTarget) return;
+      if (benchmarkingTarget || strategyController.current) return;
       const group =
         specificGroups.find((g) => g.target === target) ||
         groups.find((g) => g.target === target);
@@ -767,7 +767,7 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
           const [item] = await probeSites([probeDomain], { timeoutMs: 3000, attempts: 2 });
           const current = await fetchWsStatus();
           if (!current.running || current.pid !== testPid) throw new Error("Тестовый движок остановился или сменился.");
-          await stopWs();
+          await stopWs(testPid);
           testPid = undefined;
           measurements.push({ name: candidate.name, status: item.status === "blocked" ? "failed" : item.status, ms: item.ms ?? 9999 });
         }
@@ -815,7 +815,7 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
         setError((e as Error).message);
       } finally {
         try {
-          if (testPid !== undefined && (await fetchWsStatus()).pid === testPid) await stopWs();
+          if (testPid !== undefined && (await fetchWsStatus()).pid === testPid) await stopWs(testPid);
           const restored = restore ? await restoreSession(restore, port, mode, avoidGamePorts) : null;
           const current = await fetchWsStatus();
           setStatus(current);
@@ -979,7 +979,7 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
 
   async function start() {
     if (!status || pollError || presets.length === 0) return;
-    if (benchmarkingTarget) return;
+    if (benchmarkingTarget || strategyController.current) return;
     if (profileMode === "system") {
       if (!systemStrategy) return setError("Выберите доступную стратегию для всей системы.");
       chooseStrategy(systemStrategy);
@@ -1010,6 +1010,7 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
   }
 
   async function stop() {
+    if (strategyController.current) return false;
     setStopping(true);
     setError("");
     try {
@@ -1034,7 +1035,7 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
   stopRef.current = stop;
 
   async function runAutoPick(options?: { autoStart?: boolean; forceFull?: boolean }) {
-    if (benchmarkingTarget) return;
+    if (benchmarkingTarget || strategyController.current) return;
     if (autoRunningRef.current) {
       if (options?.autoStart) pendingAutoStartRef.current = true;
       if (options?.forceFull) pendingForceFullRef.current = true;
@@ -1444,7 +1445,7 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
     } finally {
       if (trialPid !== undefined || removedInitial) {
         try {
-          if (trialPid !== undefined && (await fetchWsStatus()).pid === trialPid) await stopWs();
+          if (trialPid !== undefined && (await fetchWsStatus()).pid === trialPid) await stopWs(trialPid);
           const restored = removedInitial
             ? await restoreSession(status, Number(qnum), mode, avoidGamePorts)
             : null;
@@ -1466,16 +1467,16 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
   runAutoPickRef.current = runAutoPick;
 
   useEffect(() => {
-    if (profileMode !== "auto") return;
+    if (profileMode !== "auto" || strategyProgress) return;
     const interval = setInterval(() => setNextCheckSeconds((prev) => Math.max(0, prev - 1)), 1000);
     return () => clearInterval(interval);
-  }, [profileMode]);
+  }, [profileMode, strategyProgress]);
 
   useEffect(() => {
-    if (profileMode !== "auto" || nextCheckSeconds > 0 || autoRunning || pollError) return;
+    if (strategyProgress || profileMode !== "auto" || nextCheckSeconds > 0 || autoRunning || pollError) return;
     setNextCheckSeconds(checkIntervalMinutes * 60);
     void runAutoPickRef.current();
-  }, [profileMode, nextCheckSeconds, checkIntervalMinutes, autoRunning, pollError]);
+  }, [profileMode, nextCheckSeconds, checkIntervalMinutes, autoRunning, pollError, strategyProgress]);
 
   useEffect(() => {
     if (
@@ -1487,6 +1488,7 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
       lastCheckTime === null &&
       !autoRunning &&
       !autostart &&
+      !strategyProgress &&
       !autoTriggeredRef.current
     ) {
       autoTriggeredRef.current = true;
@@ -1500,6 +1502,7 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
     lastCheckTime,
     autoRunning,
     autostart,
+    strategyProgress,
   ]);
 
   useEffect(() => {
@@ -1532,7 +1535,7 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
   }, []);
 
   useEffect(() => {
-    if (!autostart || presets.length === 0 || !status || pollError || benchmarkingTarget || starting || elevating) return;
+    if (strategyController.current || !autostart || presets.length === 0 || !status || pollError || benchmarkingTarget || starting || elevating) return;
     if (startRequested) onConsumed();
     setElevatedStart(false);
     if (!status.running) void start();
@@ -1543,7 +1546,7 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
   }, [error, pollError]);
 
   const running = status?.running ?? false;
-  const busy = starting || stopping || granting || awaitingGrant || elevating || changingWarp || Boolean(benchmarkingTarget);
+  const busy = Boolean(strategyProgress) || starting || stopping || granting || awaitingGrant || elevating || changingWarp || Boolean(benchmarkingTarget);
   const needsPrompt = Boolean(status && status.platform !== "windows" && privilege?.needs_prompt && !privilege.granted);
   const platformKnown = Boolean(status);
   const isWindows = status ? status.platform === "windows" : true;
@@ -1552,9 +1555,73 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
   const rightsKnown = Boolean(status && (isWindows ? status.root !== null : privilege || status.root));
   const universalChosen = universalGroups.length > 0 ? chosenFor(universalGroups[0]) : "";
 
+  const strategyLocked = busy || autoRunning || autostart || Boolean(testingDnsTarget) || !status || !strategies.length;
+
+  const cancelStrategyCheck = useCallback(() => {
+    if (!strategyController.current) return;
+    strategyController.current.abort();
+    setStrategyProgress(current => current && !current.applying ? { ...current, cancelling: true } : current);
+  }, []);
+
+  async function runStrategyCheck(domains: string[], winner?: string) {
+    if (strategyLocked || autoRunningRef.current || strategyController.current || !domains.length) return false;
+    if (winner && !strategies.some(s => s.name === winner)) return false;
+    const controller = new AbortController();
+    strategyController.current = controller;
+    setStrategyProgress({ index: 0, name: winner ?? "", applying: Boolean(winner) });
+    setStrategyError("");
+    setError("");
+    if (!winner) setStrategyReport(undefined);
+    try {
+      const port = Number(qnum);
+      if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Укажите qnum от 1 до 65535.");
+      if (status.root === null) throw new Error(status.privilege_error || "Не удалось определить права ядра.");
+      if (isWindows && !status.root && !(await requestAdmin(false))) return false;
+      if (needsPrompt) {
+        await grantPrivilege();
+        setPrivilege(prev => prev && { ...prev, granted: true, needs_prompt: false });
+      }
+      controller.signal.throwIfAborted();
+      const session = { status, port, gameFilter: avoidGamePorts, mode };
+      if (winner) {
+        await applyStrategy(winner, session);
+        chooseStrategy(winner);
+        chooseProfileMode("system");
+      } else {
+        const report = await compareStrategies(strategies, domains, session, controller.signal,
+          (name, index) => setStrategyProgress({ name, index }));
+        controller.signal.throwIfAborted();
+        setStrategyReport(report);
+      }
+      return true;
+    } catch (error) {
+      if (error !== controller.signal.reason) {
+        const message = (error as Error).message;
+        setStrategyError(message);
+        if (controller.signal.aborted) setError(message);
+      }
+      return false;
+    } finally {
+      try {
+        setStatus(await fetchWsStatus());
+      } catch (error) {
+        setPollError((error as Error).message);
+        setStatus(null);
+      }
+      strategyController.current = undefined;
+      setStrategyProgress(undefined);
+    }
+  }
+
   return {
     presets,
     strategies,
+    strategyProgress,
+    strategyLocked,
+    strategyReport,
+    strategyError,
+    runStrategyCheck,
+    cancelStrategyCheck,
     systemStrategy,
     chooseStrategy,
     specificGroups,

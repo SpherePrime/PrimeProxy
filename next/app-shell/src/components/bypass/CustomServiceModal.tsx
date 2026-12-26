@@ -10,10 +10,9 @@ interface CustomServiceModalProps {
   isOpen: boolean;
   onClose: () => void;
   service?: CustomService | null;
-  auto: boolean;
 }
 
-export function CustomServiceModal({ isOpen, onClose, service, auto }: CustomServiceModalProps) {
+export function CustomServiceModal({ isOpen, onClose, service }: CustomServiceModalProps) {
   const [kind, setKind] = useState<"site" | "app">(service?.kind || "site");
   const [name, setName] = useState(service?.name || "");
   const [domainsText, setDomainsText] = useState((service?.domains || []).join("\n"));
@@ -283,7 +282,7 @@ export function CustomServiceModal({ isOpen, onClose, service, auto }: CustomSer
                   onChange={(e) => setProcessesText(e.target.value)}
                 />
                 <span className="site-note">
-                  Процессы сохраняются для справки. Обход работает по доменам, а не по файлу .exe.
+                  Обход работает по доменам, не по .exe.
                 </span>
               </div>
             </>
@@ -303,8 +302,7 @@ export function CustomServiceModal({ isOpen, onClose, service, auto }: CustomSer
               style={{ minHeight: 78 }}
             />
             <span className="site-note">
-              Через запятую или с новой строки. Путь и параметры ссылки не сохраняются.
-              {auto ? " Автоподбор проверит домены при следующей проверке." : " Стратегию можно сменить в «Моих сайтах»."}
+              Через запятую или с новой строки. Сохраняются только домены.
             </span>
           </div>
         </div>
