@@ -29,11 +29,15 @@ export function useEngineStatus(): EngineSnapshot {
       ]);
       if (alive) setSnapshot({ link: "online", status, tgRunning: Boolean(tg?.running) });
     };
-    void poll();
-    const timer = window.setInterval(() => void poll(), POLL_MS);
+    let timer: number;
+    const tick = async () => {
+      await poll();
+      if (alive) timer = window.setTimeout(tick, POLL_MS);
+    };
+    void tick();
     return () => {
       alive = false;
-      window.clearInterval(timer);
+      window.clearTimeout(timer);
     };
   }, []);
 

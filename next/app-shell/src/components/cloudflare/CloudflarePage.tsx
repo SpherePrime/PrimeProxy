@@ -118,7 +118,7 @@ export function CloudflarePage() {
 
   const displayIp = model.awgTrace?.ip || status?.trace?.ip || "Запрос к Cloudflare...";
   const displayColo = model.awgTrace?.colo || status?.trace?.colo || "Определение...";
-  const displayLatency = model.latencyMs ? `${model.latencyMs} мс` : "замер...";
+  const displayLatency = model.latencyMs != null ? `${model.latencyMs} мс` : "замер...";
 
   const activeConfigText = model.generatedConfig
     ? configTab === "amnezia"

@@ -577,37 +577,49 @@ fn fetch_mirror(servers: Vec<Value>, index: usize, channel: &str) -> Result<Valu
 
 // ─────────────────────────── router ───────────────────────────────────
 
-/// CORS для оболочки: интерфейс грузится из `file://` (Electron) или
-/// `:5173` (Vite-девсервер) — без заголовков fetch из этих источников
-/// блокируется браузером. Сервер слушает только 127.0.0.1, поэтому
-/// разрешаем любой origin; preflight (OPTIONS) отвечает без роутера.
+/// CORS для оболочки: Electron использует отдельный origin `primeproxy://app`,
+/// а Vite — `:5173`. Чужие и opaque origin отклоняются до обработчиков.
 async fn allow_shell_origin(
     request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
     use axum::http::header;
     use axum::http::HeaderValue;
-    use axum::http::Method;
+    use axum::http::{HeaderMap, Method};
     use axum::response::IntoResponse;
+
+    let origin = request.headers().get(header::ORIGIN).cloned();
+    let has_origin = origin.is_some();
+    let allowed_origin = origin.filter(|value| {
+        value.to_str().is_ok_and(|origin| {
+            matches!(
+                origin,
+                "primeproxy://app" | "http://localhost:5173" | "http://127.0.0.1:5173"
+            )
+        })
+    });
+    if has_origin && allowed_origin.is_none() {
+        return axum::http::StatusCode::FORBIDDEN.into_response();
+    }
 
     let mut response = if request.method() == Method::OPTIONS {
         axum::http::StatusCode::OK.into_response()
     } else {
         next.run(request).await
     };
-    let headers = response.headers_mut();
-    headers.insert(
-        header::ACCESS_CONTROL_ALLOW_ORIGIN,
-        HeaderValue::from_static("*"),
-    );
-    headers.insert(
-        header::ACCESS_CONTROL_ALLOW_METHODS,
-        HeaderValue::from_static("GET, POST, OPTIONS"),
-    );
-    headers.insert(
-        header::ACCESS_CONTROL_ALLOW_HEADERS,
-        HeaderValue::from_static("content-type"),
-    );
+    if let Some(origin) = allowed_origin {
+        let headers: &mut HeaderMap = response.headers_mut();
+        headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
+        headers.insert(header::VARY, HeaderValue::from_static("Origin"));
+        headers.insert(
+            header::ACCESS_CONTROL_ALLOW_METHODS,
+            HeaderValue::from_static("GET, POST, OPTIONS"),
+        );
+        headers.insert(
+            header::ACCESS_CONTROL_ALLOW_HEADERS,
+            HeaderValue::from_static("content-type"),
+        );
+    }
     response
 }
 
@@ -683,7 +695,7 @@ fn port() -> u16 {
 // из бинаря, снаружи полезен только build_router.
 pub async fn run() {
     let router = build_router();
-    let address = format!("0.0.0.0:{}", port());
+    let address = format!("127.0.0.1:{}", port());
     let listener = tokio::net::TcpListener::bind(&address)
         .await
         .expect("порт свободен");

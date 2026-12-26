@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { queryDns } from "../../api";
 import { readExcludeGames, saveExcludeGames } from "../bypass/presetCatalog";
-import { settingsBridge, WarpMode, WarpStatus } from "../../electronBridge";
+import { getApiBase, settingsBridge, WarpMode, WarpStatus } from "../../electronBridge";
 
 const SPLIT_DOMAINS_KEY = "primebypass_warp_split_domains";
 const WARP_MODE_KEY = "primebypass_warp_mode";
 const WARP_ENDPOINT_KEY = "primebypass_warp_endpoint";
-const PRIMECORE_BASE = import.meta.env.VITE_API || "http://127.0.0.1:7290";
+const PRIMECORE_BASE = getApiBase() || import.meta.env.VITE_API || "http://127.0.0.1:7290";
 
 export interface WarpEndpointCandidate {
   endpoint: string;
@@ -138,7 +138,7 @@ export function useCloudflareWarp() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [latencyMs, setLatencyMs] = useState<number | null>(null);
+  const [dnsLatencyMs, setDnsLatencyMs] = useState<number | null>(null);
   const [uptimeSeconds, setUptimeSeconds] = useState(0);
 
   const [scanningEndpoints, setScanningEndpoints] = useState(false);
@@ -176,9 +176,6 @@ export function useCloudflareWarp() {
         latency_ms: typeof data.latency_ms === "number" ? data.latency_ms : null,
       };
       setAwgTrace(traceObj);
-      if (typeof traceObj.latency_ms === "number") {
-        setLatencyMs(traceObj.latency_ms);
-      }
       return traceObj;
     } catch {
       return null;
@@ -199,16 +196,13 @@ export function useCloudflareWarp() {
       setAwgTunnel(data);
       if (data.trace) {
         setAwgTrace(data.trace);
-        if (typeof data.trace.latency_ms === "number") {
-          setLatencyMs(data.trace.latency_ms);
-        }
       } else if (data.ip || data.colo || data.warp) {
         setAwgTrace((prev) => ({
           ip: data.ip || prev?.ip || null,
           colo: data.colo || prev?.colo || null,
           warp: data.warp || prev?.warp || null,
           loc: prev?.loc || null,
-          latency_ms: prev?.latency_ms || null,
+          latency_ms: prev?.latency_ms ?? null,
         }));
       } else if (!data.running) {
         setAwgTrace(null);
@@ -233,6 +227,7 @@ export function useCloudflareWarp() {
       overrideMode?: AwgTunnelMode,
       overrideEndpoint?: string,
       overrideGameFilter?: boolean,
+      domainsList = splitDomains,
     ) => {
       setAwgBusy(true);
       setError(null);
@@ -245,10 +240,6 @@ export function useCloudflareWarp() {
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 35000);
       try {
-        const domainsList =
-          splitDomains.length > 0
-            ? splitDomains
-            : DEFAULT_WARP_DOMAINS;
 
         const response = await fetch(`${PRIMECORE_BASE}/api/warp/tunnel/start`, {
           method: "POST",
@@ -270,7 +261,7 @@ export function useCloudflareWarp() {
           data = null;
         }
 
-        if (!response.ok || data?.ok === false) {
+        if (!response.ok || !data?.ok || !data.running) {
           throw new Error(data?.error || data?.last_error || `HTTP ${response.status}`);
         }
 
@@ -299,7 +290,7 @@ export function useCloudflareWarp() {
         setAwgBusy(false);
       }
     },
-    [awgMode, selectedEndpoint, splitDomains, refreshAwgTunnel, fetchRustTrace],
+    [awgMode, selectedEndpoint, splitDomains, gameFilter, refreshAwgTunnel, fetchRustTrace],
   );
 
   const stopAwgTunnel = useCallback(async () => {
@@ -334,7 +325,8 @@ export function useCloudflareWarp() {
   }, [refreshAwgTunnel]);
 
   const toggle = useCallback(async () => {
-    if (awgTunnel?.running || awgBusy) {
+    if (awgBusy) return;
+    if (awgTunnel?.running) {
       await stopAwgTunnel();
     } else {
       await startAwgTunnel();
@@ -376,7 +368,7 @@ export function useCloudflareWarp() {
       setSplitDomains(next);
       writeSavedSplitDomains(next);
       if (awgTunnel?.running && awgMode === "split") {
-        void startAwgTunnel();
+        void startAwgTunnel(undefined, undefined, undefined, next);
       }
       return true;
     },
@@ -386,36 +378,31 @@ export function useCloudflareWarp() {
   const removeSplitDomain = useCallback(
     (domain: string) => {
       const next = splitDomains.filter((d) => d !== domain);
+      if (!next.length) {
+        setError("В раздельном режиме нужен хотя бы один домен.");
+        return;
+      }
       setSplitDomains(next);
       writeSavedSplitDomains(next);
       if (awgTunnel?.running && awgMode === "split") {
-        void startAwgTunnel();
+        void startAwgTunnel(undefined, undefined, undefined, next);
       }
     },
     [splitDomains, awgTunnel?.running, awgMode, startAwgTunnel],
   );
 
-  const toggleGameFilter = useCallback(() => {
-    setGameFilter((prev) => {
-      const next = !prev;
+  const toggleGameFilter = useCallback(async () => {
+    const next = !gameFilter;
+    try {
+      const result = await settingsBridge().save({ excludeGames: next });
+      if (!result.ok) throw new Error(result.error || "Не удалось сохранить игровой фильтр.");
       saveExcludeGames(next);
-      void settingsBridge().save({ excludeGames: next });
-      window.dispatchEvent(
-        new CustomEvent("pp:settings-changed", { detail: { excludeGames: next } }),
-      );
-      if (next) {
-        setNotice(
-          "Игровой режим включён: онлайн-игры (Steam, Epic, MS Store) и широкий UDP-трафик идут напрямую без WARP.",
-        );
-      } else {
-        setNotice("Игровой режим выключен: стандартная маршрутизация WARP.");
-      }
-      if (awgTunnel?.running) {
-        void startAwgTunnel(undefined, undefined, next);
-      }
-      return next;
-    });
-  }, [awgTunnel?.running, startAwgTunnel]);
+      window.dispatchEvent(new CustomEvent("pp:settings-changed", { detail: { excludeGames: next } }));
+      if (awgTunnel?.running) await startAwgTunnel(undefined, undefined, next);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }, [gameFilter, awgTunnel?.running, startAwgTunnel]);
 
   useEffect(() => {
     const handleSettingsChanged = (e: Event) => {
@@ -432,7 +419,7 @@ export function useCloudflareWarp() {
     setSplitDomains(DEFAULT_WARP_DOMAINS);
     writeSavedSplitDomains(DEFAULT_WARP_DOMAINS);
     if (awgTunnel?.running && awgMode === "split") {
-      void startAwgTunnel();
+      void startAwgTunnel(undefined, undefined, undefined, DEFAULT_WARP_DOMAINS);
     }
   }, [awgTunnel?.running, awgMode, startAwgTunnel]);
 
@@ -494,11 +481,9 @@ export function useCloudflareWarp() {
   const probeLatency = useCallback(async () => {
     try {
       const res = await queryDns("cloudflare.com", "1.1.1.1");
-      if (res.ok && typeof res.ms === "number") {
-        setLatencyMs((prev) => prev ?? res.ms);
-      }
+      setDnsLatencyMs(res.ok && typeof res.ms === "number" ? res.ms : null);
     } catch {
-      // ignore
+      setDnsLatencyMs(null);
     }
   }, []);
 
@@ -566,7 +551,7 @@ export function useCloudflareWarp() {
     busy: awgBusy,
     error,
     notice,
-    latencyMs,
+    latencyMs: awgTrace?.latency_ms ?? dnsLatencyMs,
     uptimeSeconds,
     splitDomains,
     scanningEndpoints,

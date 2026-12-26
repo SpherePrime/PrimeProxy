@@ -29,6 +29,7 @@ export function ChangesPanel({ model }: { model: HostsModel }) {
           <button
             type="button"
             className="btn btn--ghost btn--icon"
+            disabled={model.busy}
             onClick={() => void model.reload()}
             aria-label="Перечитать файл hosts"
             title="Перечитать"
@@ -38,10 +39,16 @@ export function ChangesPanel({ model }: { model: HostsModel }) {
         </>
       }
     >
+      {model.repairs.length > 0 && (
+        <Notice tone="warn">
+          В hosts остались локальные адреса 127.0.0.2. При применении они будут заменены через Cloudflare DNS
+          для следующих доменов: {model.repairs.join(", ")}.
+        </Notice>
+      )}
       {file?.error && <Notice tone="warn">{file.error}</Notice>}
 
       <div className="stats changes__stats">
-        <Stat value={model.unlockedCount} label="работает" tone={model.unlockedCount ? "accent" : undefined} />
+        <Stat value={model.unlockedCount} label="настроено" tone={model.unlockedCount ? "accent" : undefined} />
         <Stat value={`+${model.added.length}`} label="добавится" tone={model.added.length ? "ok" : undefined} />
         <Stat value={`−${model.removed.length}`} label="уберётся" tone={model.removed.length ? "fail" : undefined} />
       </div>
@@ -50,15 +57,15 @@ export function ChangesPanel({ model }: { model: HostsModel }) {
         {!model.loaded
           ? "Читаю текущее состояние…"
           : model.dirty
-            ? "Выбор изменился — примените, чтобы сервисы заработали."
+            ? "Примените изменения, чтобы обновить hosts."
             : "Всё применено, изменений нет."}
       </p>
 
       {model.confirmOpen ? (
         <div className="confirm">
-          <p>Записать изменения? Прежнее состояние сохранится в резервной копии.</p>
+          <p>Записать изменения? При первой записи сохраняется резервная копия.</p>
           <div className="row row--center">
-            <button type="button" className="btn btn--accent" disabled={model.busy} onClick={() => void model.apply()}>
+            <button type="button" className="btn btn--accent" disabled={model.busy || !model.loaded} onClick={() => void model.apply()}>
               {model.busy ? <span className="spinner" /> : <IconCheck size={16} />}
               {model.busy ? "Записываю…" : "Да, применить"}
             </button>

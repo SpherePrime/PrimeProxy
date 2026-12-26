@@ -40,6 +40,15 @@ fn parse_matches_python() {
 }
 
 #[test]
+fn oversized_out_range_is_rejected_without_panicking() {
+    assert!(parse_out_range_expression(
+        "-n9223372036854775808",
+        "--out-range=-n9223372036854775808"
+    )
+    .is_none());
+}
+
+#[test]
 fn normalize_matches_python() {
     for row in GOLDEN["ops"]["normalize"].as_array().expect("строки") {
         let pair = row.as_array().expect("пара");

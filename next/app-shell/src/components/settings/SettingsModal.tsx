@@ -37,68 +37,69 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
   const [updateMessage, setUpdateMessage] = useState<string | null>(null);
   const [tgNotice, setTgNotice] = useState<string | null>(null);
 
+  const [saving, setSaving] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [saveError, setSaveError] = useState("");
   useEffect(() => {
     if (!isOpen) return;
+    let active = true;
+    setLoading(true);
+    setSaveError("");
     setUpdateMessage(null);
-    settingsBridge()
-      .get()
-      .then(setSettings)
-      .catch((err) => console.error("Failed to load settings:", err));
+    settingsBridge().get().then((data) => {
+      if (active) {
+        setSettings(data);
+        setLoading(false);
+      }
+    }).catch(() => {
+      if (active) setSaveError("Не удалось прочитать настройки.");
+    });
+    return () => { active = false; };
   }, [isOpen]);
 
   if (!isOpen) return null;
 
-  const toggle = async (key: keyof AppSettings) => {
-    const nextVal = !settings[key];
-    const patch: Partial<AppSettings> = { [key]: nextVal };
-    const optimistic = { ...settings, ...patch };
-    setSettings(optimistic);
+  const save = async (patch: Partial<AppSettings>) => {
+    if (saving || loading) return;
+    setSaving(true);
+    setSaveError("");
     try {
-      const res = await settingsBridge().save(patch);
-      const saved = res && res.settings ? res.settings : optimistic;
-      setSettings(saved);
-      saveExcludeGames(Boolean(saved.excludeGames));
-      window.dispatchEvent(new CustomEvent("pp:settings-changed", { detail: saved }));
+      const result = await settingsBridge().save(patch);
+      setSettings(result.settings);
+      if (!result.ok) throw new Error(result.error || "Не удалось сохранить настройки.");
+      if (patch.excludeGames !== undefined) saveExcludeGames(Boolean(result.settings.excludeGames));
+      window.dispatchEvent(new CustomEvent("pp:settings-changed", { detail: patch }));
     } catch (err) {
-      console.error("Failed to save setting:", err);
+      setSaveError(err instanceof Error ? err.message : "Не удалось сохранить настройки.");
+    } finally {
+      setSaving(false);
     }
   };
 
-  const changeInterval = async (val: string) => {
-    const minutes = Number(val) || 60;
-    const patch: Partial<AppSettings> = { checkIntervalMinutes: minutes };
-    const optimistic = { ...settings, ...patch };
-    setSettings(optimistic);
-    try {
-      const res = await settingsBridge().save(patch);
-      const saved = res && res.settings ? res.settings : optimistic;
-      setSettings(saved);
-      saveExcludeGames(Boolean(saved.excludeGames));
-      window.dispatchEvent(new CustomEvent("pp:settings-changed", { detail: saved }));
-    } catch (err) {
-      console.error("Failed to save interval:", err);
-    }
-  };
+  const toggle = (key: keyof AppSettings) => save({ [key]: !settings[key] });
 
   const handleOpenTelegram = async () => {
     setTgNotice("Подключаю Telegram к встроенному MTProto прокси…");
     try {
-      let data = await fetchTgProxy().catch(() => null);
-      if (!data?.running) {
-        await startTgProxy({ host: "127.0.0.1", port: 1443 }).catch(() => null);
-        data = await fetchTgProxy().catch(() => null);
+      let data = await fetchTgProxy();
+      if (!data.running) {
+        await startTgProxy(data.host || "127.0.0.1", data.port || 1443, data.front || "");
+        data = await fetchTgProxy();
+        if (!data.running) throw new Error(data.last_error || "Прокси Telegram не запустился.");
       }
-      const link = data?.link || "tg://proxy?server=127.0.0.1&port=1443";
-      setTgNotice("Ссылка прокси открыта в Telegram");
-      setTimeout(() => setTgNotice(null), 3500);
       const fb = filesBridge();
       if (fb) {
-        await fb.open(link);
+        const result = await fb.open(data.link);
+        if (!result.ok) throw new Error(result.error || "Не удалось открыть Telegram.");
       } else {
-        window.open(link, "_blank");
+        window.open(data.link, "_blank");
       }
+      setTgNotice("Ссылка прокси открыта в Telegram");
+      setTimeout(() => setTgNotice(null), 3500);
     } catch (e) {
       console.error("Failed to open Telegram link:", e);
+      setTgNotice(`Не удалось подключить Telegram: ${e instanceof Error ? e.message : String(e)}`);
+      setTimeout(() => setTgNotice(null), 5000);
     }
   };
 
@@ -129,6 +130,7 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
         </div>
 
         <div className="modal-body">
+          {saveError && <div role="alert" className="update-notice">{saveError}</div>}
           <div className="settings-section">
             <h3 className="settings-section__title">Система и автозапуск</h3>
 
@@ -140,6 +142,7 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
                 </span>
               </div>
               <Switch
+                disabled={saving || loading}
                 on={settings.autostart}
                 label="Автозапуск с Windows"
                 onToggle={() => void toggle("autostart")}
@@ -154,6 +157,7 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
                 </span>
               </div>
               <Switch
+                disabled={saving || loading}
                 on={settings.startMinimized}
                 label="Запускать свёрнутым"
                 onToggle={() => void toggle("startMinimized")}
@@ -172,6 +176,7 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
                 </span>
               </div>
               <Switch
+                disabled={saving || loading}
                 on={settings.autoBypass}
                 label="Автозапуск обхода"
                 onToggle={() => void toggle("autoBypass")}
@@ -182,10 +187,11 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
               <div className="setting-info">
                 <span className="setting-label">Автозапуск прокси для Telegram</span>
                 <span className="setting-desc">
-                  Поднимать встроенный SOCKS5-мост для Telegram при старте программы
+                  Поднимать встроенный MTProto-прокси для Telegram при старте программы
                 </span>
               </div>
               <Switch
+                disabled={saving || loading}
                 on={settings.autoTelegram}
                 label="Автозапуск прокси для Telegram"
                 onToggle={() => void toggle("autoTelegram")}
@@ -200,6 +206,7 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
                 </span>
               </div>
               <Switch
+                disabled={saving || loading}
                 on={settings.autoWarp}
                 label="Автозапуск Cloudflare WARP"
                 onToggle={() => void toggle("autoWarp")}
@@ -214,6 +221,7 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
                 </span>
               </div>
               <Switch
+                disabled={saving || loading}
                 on={Boolean(settings.excludeGames)}
                 label="Не трогать игры"
                 onToggle={() => void toggle("excludeGames")}
@@ -229,9 +237,10 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
               </div>
               <div style={{ width: "210px" }}>
                 <Dropdown
+                  disabled={saving || loading}
                   value={String(settings.checkIntervalMinutes || 60)}
                   options={INTERVAL_OPTIONS}
-                  onChange={(v) => void changeInterval(v)}
+                  onChange={(v) => void save({ checkIntervalMinutes: Number(v) })}
                   label="Интервал проверки"
                   size="sm"
                 />
@@ -242,7 +251,7 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
               <div className="setting-info">
                 <span className="setting-label">Быстрое подключение Telegram</span>
                 <span className="setting-desc">
-                  Открыть системную ссылку <code>tg://socks</code> для мгновенного добавления встроенного прокси в Telegram
+                  Открыть системную ссылку <code>tg://proxy</code> для мгновенного добавления встроенного прокси в Telegram
                 </span>
               </div>
               <button
@@ -282,7 +291,6 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
             </div>
             {updateMessage && (
               <div className="update-notice">
-                <IconCheck size={14} />
                 <span>{updateMessage}</span>
               </div>
             )}

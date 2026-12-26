@@ -840,7 +840,7 @@ fn probe_host(
         Vec::new()
     };
     let mut suspect_future: Option<Handle<ProbeResult>> = None;
-    if !suspects.is_empty() && local_ips.first().is_none_or(|first| first != &suspects[0]) {
+    if !suspects.is_empty() && local_ips.first().map_or(true, |first| first != &suspects[0]) {
         suspect_future = Some(get_task(run, io, host, &suspects[0], target.path, 0));
     }
     if let Some(future) = &local_future {
@@ -1420,7 +1420,7 @@ fn recheck_failed(
                         .unwrap_or(false);
                     let mut again = probe_target(&run_again, &io_again, &target, &key, true, volume)?;
                     // Повтор не успел — остаётся первый результат, без пометки.
-                    if again.reach.as_ref().is_none_or(|item| item.kind == KIND_CANCELLED) {
+                    if again.reach.as_ref().map_or(true, |item| item.kind == KIND_CANCELLED) {
                         return Ok(None);
                     }
                     again.rechecked = if again.reach_state == ReachState::Ok {

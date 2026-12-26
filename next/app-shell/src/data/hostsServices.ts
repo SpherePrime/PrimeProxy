@@ -350,7 +350,6 @@ export const CATEGORIES: ServiceCategory[] = [
 ];
 
 export const SERVICES: Service[] = CATEGORIES.flatMap((category) => category.services);
-export const BLOCK_ADDRESS = "127.0.0.2";
 
 export function countIn(set: Set<string>, domains: string[]): number {
   return domains.reduce((total, domain) => total + (set.has(domain) ? 1 : 0), 0);

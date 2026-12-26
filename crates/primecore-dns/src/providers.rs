@@ -76,7 +76,7 @@ pub fn network_providers() -> Map<String, Value> {
             .as_object()
             .expect("группа — словарь")
             .iter()
-            .filter(|(_name, data)| data.get("local_proxy").is_none_or(Value::is_null))
+            .filter(|(_name, data)| data.get("local_proxy").map_or(true, Value::is_null))
             .map(|(name, data)| (name.clone(), data.clone()))
             .collect();
         if !kept.is_empty() {

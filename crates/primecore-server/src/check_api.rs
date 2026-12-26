@@ -155,6 +155,12 @@ pub fn clamp_probe_attempts(attempts: Option<usize>) -> usize {
     attempts.unwrap_or(ATTEMPTS).clamp(1, 3)
 }
 
+fn update_best_probe(best: &mut Option<(u64, u16)>, latency_ms: u64, http_code: u16) {
+    if best.as_ref().map_or(true, |(best_latency, _)| latency_ms < *best_latency) {
+        *best = Some((latency_ms, http_code));
+    }
+}
+
 static SHARED_CLIENT: std::sync::OnceLock<Result<reqwest::blocking::Client, String>> =
     std::sync::OnceLock::new();
 
@@ -203,8 +209,7 @@ impl RealProber {
         };
         let mut attempts = Vec::with_capacity(ATTEMPTS);
         let mut last_error: Option<String> = None;
-        let mut best_ms: Option<u64> = None;
-        let mut best_code: Option<u16> = None;
+        let mut best_probe: Option<(u64, u16)> = None;
         for attempt in 0..ATTEMPTS {
             if attempt > 0 {
                 std::thread::sleep(RETRY_PAUSE);
@@ -219,10 +224,7 @@ impl RealProber {
                     let ms = (started.elapsed().as_millis() as u64).max(1);
                     let code = response.status().as_u16();
                     attempts.push(attempt_status(Some(code), ms, None));
-                    if best_ms.is_none_or(|best| ms < best) {
-                        best_ms = Some(ms);
-                    }
-                    best_code = Some(code);
+                    update_best_probe(&mut best_probe, ms, code);
                     last_error = None;
                     if ms <= SLOW_MS {
                         break;
@@ -249,8 +251,8 @@ impl RealProber {
         };
         DetailedProbeResult {
             status,
-            latency_ms: best_ms,
-            http_code: best_code,
+            latency_ms: best_probe.map(|(latency, _)| latency),
+            http_code: best_probe.map(|(_, code)| code),
             error,
         }
     }
@@ -321,7 +323,7 @@ impl SiteProber for RealProber {
                     let ms = started.elapsed().as_millis() as u64;
                     let code = response.status().as_u16();
                     attempt_results.push(attempt_status(Some(code), ms, None));
-                    if best_ms.is_none_or(|best| ms < best) {
+                    if best_ms.map_or(true, |best| ms < best) {
                         best_ms = Some(ms);
                     }
                     last_error = format!("HTTP {code}");
@@ -1131,6 +1133,16 @@ mod tests {
     use tower::ServiceExt;
 
     use super::*;
+
+    #[test]
+    fn detailed_probe_keeps_latency_and_http_code_from_same_attempt() {
+        let mut best = None;
+        update_best_probe(&mut best, 100, 200);
+        update_best_probe(&mut best, 400, 503);
+        assert_eq!(best, Some((100, 200)));
+        update_best_probe(&mut best, 50, 204);
+        assert_eq!(best, Some((50, 204)));
+    }
 
     /// Фейковые руки: заготовленные результаты по доменам, домены
     /// запоминаются.

@@ -42,11 +42,13 @@
 |---|---|---|
 | Now (Python) | PyQt6 | та же логика в Python |
 | Electron (next/app-shell) | Vite React UI | sidecar primecore-server |
-| Linux/Docker (next/docker) | без окна, HTTP | primecore-server |
+| Linux / контейнерный сервер (в разработке) | без окна, HTTP API (`primecore-server`) | Отдельный развёртываемый Docker-продукт ещё не предоставляется |
 | Android (next/android) | WebView (та же Vite-сборка) | UniFFI из тех же крейтов |
 
 ## 4. Ограничения текущей заготовки
 
+* HTTP API sidecar слушает только `127.0.0.1`, поскольку управляющие
+  ручки не имеют сетевой аутентификации;
 * `/api/patch/apply` принимает old+patch (base64) — подкачивание
   больших файлов через HTTP не оптимизировано (меняется на потоковые
   endpoints при переносе пользователя в Electron);

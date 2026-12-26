@@ -5,13 +5,48 @@
 //! бинарнику — PRIMECORE_BIN или соседний target/release. Пока сервер не
 //! ответил на /health, окно не открывается: интерфейс без ядра бесполезен.
 
-const { app, BrowserWindow, dialog, ipcMain, shell, Tray, Menu, nativeImage } = require("electron");
+const { app, BrowserWindow, dialog, ipcMain, shell, Tray, Menu, nativeImage, protocol, net: electronNet } = require("electron");
 const { spawn, execFile, execFileSync } = require("child_process");
 const path = require("path");
 const fs = require("fs");
+const { writeSettings, commitSettings } = require("./settings.cjs");
 const { installerMode, openInstallerWindow } = require("./installer.cjs");
 const { createWarpController } = require("./warp.cjs");
 const net = require("net");
+const { pathToFileURL } = require("node:url");
+
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: "primeproxy",
+    privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true },
+  },
+]);
+function trustedDevUrl(value) {
+  if (!value || app.isPackaged) return null;
+  try {
+    const url = new URL(value);
+    if (
+      url.protocol !== "http:"
+      || !["localhost", "127.0.0.1"].includes(url.hostname)
+      || url.port !== "5173"
+      || url.username
+      || url.password
+    ) return null;
+    return url;
+  } catch (_) {
+    return null;
+  }
+}
+
+function isTrustedRendererUrl(value, devOrigin) {
+  try {
+    const url = new URL(value);
+    return (url.protocol === "primeproxy:" && url.hostname === "app" && !url.port && !url.username && !url.password)
+      || Boolean(devOrigin && url.origin === devOrigin);
+  } catch (_) {
+    return false;
+  }
+}
 
 function run(file, args, env = {}) {
   return new Promise((resolve, reject) => {
@@ -78,7 +113,7 @@ function sidecarPath() {
 // отказывает в запуске с ошибкой 740, потому что движок ставит драйвер
 // WinDivert. Приложение стартует без прав, а UAC показывается в момент
 // включения обхода: оболочка перезапускается повышенной с флагом
-// --pb-autostart, и интерфейс сразу запускает движок. Отказ от запроса
+// --pb-resume-bypass, и интерфейс сразу запускает движок. Отказ от запроса
 // ничего не ломает — проверка, DNS и Telegram работают и без прав.
 
 const HIGH_INTEGRITY_SID = "S-1-16-12288";
@@ -112,17 +147,13 @@ function isElevated() {
 // содержимое без изменений, поэтому пути с пробелами и кавычками доезжают
 // так же, как были.
 const AUTOSTART_FLAG = "--pb-autostart";
+const RESUME_BYPASS = "--pb-resume-bypass";
 
 function relaunchElevated(extraArgs = []) {
   try {
     app.releaseSingleInstanceLock();
   } catch (_) {}
-  if (sidecar) {
-    try {
-      sidecar.kill();
-    } catch (_) {}
-  }
-  const base = process.argv.slice(1).filter((value) => value !== AUTOSTART_FLAG);
+  const base = process.argv.slice(1).filter((value) => value !== AUTOSTART_FLAG && value !== RESUME_BYPASS);
   const args = [...base, ...extraArgs].map((value) => `"${value}"`).join(" ");
   const script = [
     "$ErrorActionPreference = 'Stop'",
@@ -137,11 +168,14 @@ function relaunchElevated(extraArgs = []) {
       stdio: "ignore",
       windowsHide: true,
     });
-    return true;
   } catch (error) {
+    app.requestSingleInstanceLock();
     console.error(`повышение прав не выполнено: ${error.message}`);
     return false;
   }
+  // Новая копия ждёт освобождения порта. При отмене UAC ядро остаётся живым.
+  if (sidecar) sidecar.kill();
+  return true;
 }
 
 let sidecar = null;
@@ -167,7 +201,7 @@ function startSidecar() {
 // того нет прав, запуск обхода упадёт с 740 и без объяснения.
 async function runningCoreIsElevated() {
   try {
-    const response = await fetch(`${BASE}/api/ws/privilege`);
+    const response = await fetch(`${BASE}/api/ws/privilege`, { signal: AbortSignal.timeout(1500) });
     if (!response.ok) return null;
     const data = await response.json();
     return data.granted === true;
@@ -185,7 +219,7 @@ async function waitCoreRelease() {
   return false;
 }
 
-let autostartPending = process.argv.includes(AUTOSTART_FLAG);
+let autostartPending = process.argv.includes(RESUME_BYPASS);
 
 ipcMain.handle("app:take-autostart", () => {
   const pending = autostartPending;
@@ -264,7 +298,7 @@ ipcMain.handle("files:reveal", (_event, target) => {
 ipcMain.handle("app:elevate", async (_event, options = {}) => {
   if (process.platform !== "win32") return { ok: false, error: "повышение через UAC есть только в Windows" };
   if (isElevated() && (await runningCoreIsElevated()) !== false) return { ok: true, already: true };
-  if (!relaunchElevated(options.autostart === false ? [] : [AUTOSTART_FLAG])) {
+  if (!relaunchElevated(options.autostart === false ? [] : [RESUME_BYPASS])) {
     return { ok: false, error: "Запрос прав отклонён — без них действие не выполнить." };
   }
   app.isQuitting = true;
@@ -309,9 +343,7 @@ function loadSettings() {
 
 function saveSettings(settings) {
   try {
-    const dir = app.getPath("userData");
-    fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(SETTINGS_FILE, JSON.stringify(settings, null, 2), "utf8");
+    writeSettings(SETTINGS_FILE, settings);
     return true;
   } catch (e) {
     console.error(`ошибка сохранения настроек: ${e.message}`);
@@ -323,6 +355,7 @@ function checkScheduledAutostart() {
   if (process.platform !== "win32") return false;
   try {
     execFileSync(SCHTASKS, ["/query", "/tn", TASK_NAME], {
+      timeout: 3000,
       windowsHide: true,
       stdio: "ignore",
     });
@@ -337,6 +370,7 @@ function syncWindowsAutostart(enabled, startMinimized) {
   try {
     if (enabled) {
       const targetExe = app.isPackaged ? process.execPath : path.join(repoRoot, "release", "PrimeBypass.exe");
+      if (!fs.existsSync(targetExe)) return false;
       const args = startMinimized ? `${AUTOSTART_FLAG} --minimized` : AUTOSTART_FLAG;
       const cmd = `"${targetExe}" ${args}`.trim();
       execFileSync(SCHTASKS, [
@@ -346,9 +380,9 @@ function syncWindowsAutostart(enabled, startMinimized) {
         "/sc", "onlogon",
         "/rl", "highest",
         "/f",
-      ], { windowsHide: true });
+      ], { windowsHide: true, timeout: 5000 });
     } else {
-      execFileSync(SCHTASKS, ["/delete", "/tn", TASK_NAME, "/f"], { windowsHide: true });
+      execFileSync(SCHTASKS, ["/delete", "/tn", TASK_NAME, "/f"], { windowsHide: true, timeout: 5000 });
     }
     return true;
   } catch (err) {
@@ -357,30 +391,25 @@ function syncWindowsAutostart(enabled, startMinimized) {
   }
 }
 
-ipcMain.handle("settings:get", () => {
+function currentSettings() {
   const settings = loadSettings();
   if (process.platform === "win32") {
-    settings.autostart = checkScheduledAutostart() || settings.autostart;
+    settings.autostart = checkScheduledAutostart();
   }
   return settings;
-});
+}
 
-ipcMain.handle("settings:save", (_event, patch = {}) => {
-  const current = loadSettings();
-  const next = { ...current, ...patch };
-  saveSettings(next);
-  if (patch.autostart !== undefined || patch.startMinimized !== undefined) {
-    syncWindowsAutostart(next.autostart, next.startMinimized);
-  }
-  return { ok: true, settings: next };
-});
+ipcMain.handle("settings:get", currentSettings);
+ipcMain.handle("settings:save", (_event, patch = {}) =>
+  commitSettings(currentSettings(), patch, saveSettings, syncWindowsAutostart),
+);
 
 ipcMain.handle("app:check-updates", async () => {
   return {
-    ok: true,
+    ok: false,
     currentVersion: app.getVersion(),
     updateAvailable: false,
-    message: "У вас установлена последняя версия PrimeBypass.",
+    message: "Источник обновлений PrimeBypass не настроен. Проверить версию не удалось.",
   };
 });
 
@@ -469,6 +498,23 @@ ipcMain.handle("warp:install", async (event) => {
 let tray = null;
 let trayUpdating = false;
 
+async function ensureTelegramProxy() {
+  const url = `${BASE}/api/tg/proxy`;
+  const status = await fetch(url, { signal: AbortSignal.timeout(3000) });
+  if (!status.ok) throw new Error(`Telegram HTTP ${status.status}`);
+  const data = await status.json();
+  if (data.running) return data;
+  const response = await fetch(`${url}/start`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ host: data.host, port: data.port, domain: data.front || "" }),
+    signal: AbortSignal.timeout(10000),
+  });
+  const result = await response.json();
+  if (!response.ok || !result.running) throw new Error(result.error || "Прокси Telegram не запустился");
+  return result;
+}
+
 async function updateTrayMenu(win) {
   if (!tray || trayUpdating) return;
   trayUpdating = true;
@@ -484,13 +530,11 @@ async function updateTrayMenu(win) {
       }
     } catch (_) {}
 
-    let tgLink = "";
     try {
       const tgRes = await fetch(`${BASE}/api/tg/proxy`, { signal: AbortSignal.timeout(800) });
       if (tgRes.ok) {
         const data = await tgRes.json();
         tgRunning = Boolean(data.running);
-        if (data.link) tgLink = data.link;
       }
     } catch (_) {}
 
@@ -513,12 +557,7 @@ async function updateTrayMenu(win) {
             if (bypassRunning) {
               await fetch(`${BASE}/api/ws/stop`, { method: "POST" });
             } else {
-              if (!isElevated()) {
-                relaunchElevated([AUTOSTART_FLAG]);
-                app.quit();
-                return;
-              }
-              await fetch(`${BASE}/api/ws/start`, { method: "POST" });
+              win.webContents.send("app:start-bypass");
             }
           } catch (e) {
             console.error("Tray bypass error:", e);
@@ -535,11 +574,7 @@ async function updateTrayMenu(win) {
             if (tgRunning) {
               await fetch(`${BASE}/api/tg/proxy/stop`, { method: "POST" });
             } else {
-              await fetch(`${BASE}/api/tg/proxy/start`, {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ host: "127.0.0.1", port: 1443 }),
-              });
+              await ensureTelegramProxy();
             }
           } catch (e) {
             console.error("Tray tg error:", e);
@@ -551,20 +586,11 @@ async function updateTrayMenu(win) {
         label: "  ↳ Открыть в Telegram",
         click: async () => {
           try {
-            let link = tgLink;
-            if (!link) {
-              const res = await fetch(`${BASE}/api/tg/proxy`);
-              if (res.ok) {
-                const data = await res.json();
-                link = data.link;
-              }
-            }
-            const targetUrl = link || "tg://proxy?server=127.0.0.1&port=1443";
-            await openExternalUri(targetUrl).catch(() =>
-              openExternalUri("https://t.me/proxy?server=127.0.0.1&port=1443"),
-            );
-          } catch (_) {
-            openExternalUri("tg://proxy?server=127.0.0.1&port=1443").catch(() => undefined);
+            const { link } = await ensureTelegramProxy();
+            if (!link?.startsWith("tg://proxy?")) throw new Error("Нет ссылки MTProto");
+            await openExternalUri(link);
+          } catch (error) {
+            dialog.showErrorBox("Не удалось открыть Telegram", error.message);
           }
         },
       },
@@ -688,13 +714,16 @@ async function createWindow() {
     // Тот же тёмный фон, что и `--bg-deep` в tokens.css: окно не мигает
     // чужим цветом, пока интерфейс ещё не отрисован.
     backgroundColor: "#050609",
-    webPreferences: { preload: path.join(__dirname, "preload.cjs") },
+    webPreferences: {
+      preload: path.join(__dirname, "preload.cjs"),
+      additionalArguments: [`--primecore-api-base=${BASE}`],
+    },
   });
 
   mainWindow = window;
   createTray(window);
 
-  if (!shouldStartMinimized) {
+  if (!shouldStartMinimized || !tray) {
     window.once("ready-to-show", () => window.show());
     setTimeout(() => {
       if (!window.isDestroyed() && !window.isVisible() && !shouldStartMinimized) {
@@ -705,7 +734,7 @@ async function createWindow() {
 
   let hasShownTrayNotice = false;
   window.on("close", (event) => {
-    if (!app.isQuitting) {
+    if (!app.isQuitting && tray) {
       event.preventDefault();
       window.hide();
       if (!hasShownTrayNotice) {
@@ -735,20 +764,30 @@ async function createWindow() {
   window.on("unmaximize", sendState);
   window.webContents.on("did-finish-load", sendState);
 
-  // В dev грузим dev-сервер Vite, в сборке — собранные файлы.
-  const devUrl = process.env.VITE_URL;
+  const devUrl = trustedDevUrl(process.env.VITE_URL);
+  const devOrigin = devUrl?.origin;
+  window.webContents.on("will-navigate", (event, url) => {
+    if (!isTrustedRendererUrl(url, devOrigin)) event.preventDefault();
+  });
+  window.webContents.on("will-redirect", (event, url) => {
+    if (!isTrustedRendererUrl(url, devOrigin)) event.preventDefault();
+  });
+  window.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^tg:\/\//.test(url)) {
+      void openExternalUri(url).catch((error) => console.error(`Не удалось открыть Telegram: ${error.message}`));
+    } else if (/^https?:\/\//.test(url)) {
+      void shell.openExternal(url).catch((error) => console.error(`Не удалось открыть ссылку: ${error.message}`));
+    }
+    return { action: "deny" };
+  });
+
+  // В dev грузим только локальный Vite, в сборке — файлы через отдельный origin.
   if (devUrl) {
-    window.loadURL(devUrl);
+    window.loadURL(devUrl.href);
   } else {
-    window.loadFile(path.join(__dirname, "..", "dist", "index.html"));
+    window.loadURL("primeproxy://app/index.html");
   }
 
-  // В фоне проверяем здоровье ядра
-  waitHealth().then((healthy) => {
-    if (!healthy && !window.isDestroyed()) {
-      console.warn("primecore-server не ответил на /health вовремя");
-    }
-  });
 }
 
 app.whenReady().then(async () => {
@@ -757,6 +796,21 @@ app.whenReady().then(async () => {
     openInstallerWindow(setupMode);
     return;
   }
+
+  const distPath = path.resolve(__dirname, "..", "dist");
+  protocol.handle("primeproxy", (request) => {
+    const requestUrl = new URL(request.url);
+    if (requestUrl.hostname !== "app" || requestUrl.port || requestUrl.username || requestUrl.password) {
+      return new Response("Not found", { status: 404 });
+    }
+    const resource = decodeURIComponent(requestUrl.pathname.slice(1)) || "index.html";
+    const filePath = path.resolve(distPath, resource);
+    if (filePath !== distPath && !filePath.startsWith(`${distPath}${path.sep}`)) {
+      return new Response("Not found", { status: 404 });
+    }
+    return electronNet.fetch(pathToFileURL(filePath).href);
+  });
+
   const elevated = isElevated();
   const coreElevated = elevated ? await waitCoreRelease() : await runningCoreIsElevated();
   if (coreElevated === false && elevated) {
@@ -776,6 +830,9 @@ app.whenReady().then(async () => {
   if (coreElevated === null) startSidecar();
   else console.log("ядро уже запущено — используем существующее");
 
+  appSessionStarted = true;
+  if (!(await waitHealth())) console.warn("primecore-server не ответил на /health вовремя");
+  if (app.isQuitting) return;
   createWindow();
 
   // Автозапуск сервисов согласно настройкам пользователя
@@ -799,18 +856,27 @@ app.whenReady().then(async () => {
 });
 
 async function stopEngine() {
-  try {
-    await fetch(`${BASE}/api/ws/stop`, { method: "POST", signal: AbortSignal.timeout(4000) });
-  } catch (_) {
-    return;
-  }
+  await Promise.all(
+    ["/api/ws/stop", "/api/tg/proxy/stop", "/api/warp/tunnel/stop"].map(async (route) => {
+      try {
+        const response = await fetch(`${BASE}${route}`, {
+          method: "POST",
+          signal: AbortSignal.timeout(4000),
+        });
+        if (!response.ok) console.warn(`Не удалось остановить сервис ${route}: HTTP ${response.status}`);
+      } catch (error) {
+        console.warn(`Не удалось остановить сервис ${route}: ${error.message}`);
+      }
+    }),
+  );
 }
 
 let quitting = false;
+let appSessionStarted = false;
 
 app.on("before-quit", (event) => {
   app.isQuitting = true;
-  if (quitting || !sidecar) return;
+  if (quitting || !appSessionStarted) return;
   event.preventDefault();
   quitting = true;
   stopEngine().finally(() => {

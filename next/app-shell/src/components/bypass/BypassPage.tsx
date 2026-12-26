@@ -6,8 +6,9 @@ import { ProfilesPanel } from "./ProfilesPanel";
 import { useBypass } from "./useBypass";
 import "../../styles/pages/bypass.css";
 
-export function BypassPage() {
-  const model = useBypass();
+export function BypassPage({ visible, startRequested, onConsumed }: { visible: boolean; startRequested: boolean; onConsumed: () => void }) {
+  const model = useBypass(startRequested, onConsumed, visible);
+  if (!visible) return null;
 
   return (
     <div className="page">

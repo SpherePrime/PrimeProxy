@@ -711,7 +711,7 @@ pub fn parse_thc_answer(status_code: i32, text: &str) -> (NeighborSource, String
     );
     let mut total = data.get("matching_records").and_then(Value::as_i64);
     if data.get("count_unavailable").is_some_and(truthy)
-        || total.is_none_or(|count| count < names.len() as i64)
+        || total.map_or(true, |count| count < names.len() as i64)
     {
         total = None;
     }

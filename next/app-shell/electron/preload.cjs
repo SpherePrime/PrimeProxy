@@ -1,7 +1,9 @@
 //! Мост безопасного контекста: что страница может звать у оболочки.
 const { contextBridge, ipcRenderer } = require("electron");
+const apiBaseArg = process.argv.find((arg) => arg.startsWith("--primecore-api-base="));
 
 contextBridge.exposeInMainWorld("electronAPI", {
+  apiBase: apiBaseArg?.slice("--primecore-api-base=".length),
   ping: () => "оболочка готова",
   // Своя полоса заголовка: кнопки окна живут в интерфейсе, а само окно
   // слушается главного процесса.
@@ -16,6 +18,11 @@ contextBridge.exposeInMainWorld("electronAPI", {
   elevation: {
     request: (options) => ipcRenderer.invoke("app:elevate", options),
     takeAutostart: () => ipcRenderer.invoke("app:take-autostart"),
+    onStartBypass: (callback) => {
+      const listener = () => callback();
+      ipcRenderer.on("app:start-bypass", listener);
+      return () => { ipcRenderer.removeListener("app:start-bypass", listener); };
+    },
   },
   files: {
     pick: (options) => ipcRenderer.invoke("files:pick", options),

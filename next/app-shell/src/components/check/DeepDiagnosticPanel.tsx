@@ -82,20 +82,26 @@ export function DeepDiagnosticPanel({ mode }: DeepDiagnosticPanelProps) {
   const [deepCopied, setDeepCopied] = useState(false);
   const [regionsCopied, setRegionsCopied] = useState(false);
 
-  const handleCopyDeep = () => {
+  const handleCopyDeep = async () => {
     if (!deepResult) return;
     const text = [
       `Глубокая проверка CDN: ${deepResult.main_domain}`,
-      `Статус: ${deepResult.summary.status} | Доступно: ${deepResult.summary.ok_count}/${deepResult.summary.total_hosts}`,
+      `Доступно: ${deepResult.summary.ok}/${deepResult.results.length} | Медленно: ${deepResult.summary.slow} | Заблокировано: ${deepResult.summary.blocked}`,
       "",
       ...deepResult.results.map(
         (r) =>
-          `${r.domain} [${r.role}]: ${r.status}${r.latency_ms ? ` ${r.latency_ms} мс` : ""}${
+          `${r.domain} [${r.role}]: ${r.status}${r.latency_ms != null ? ` ${r.latency_ms} мс` : ""}${
             r.error ? ` (${r.error})` : ""
           }`,
       ),
     ].join("\n");
-    navigator.clipboard.writeText(text);
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      setDeepError("Не удалось скопировать результаты в буфер обмена.");
+      return;
+    }
+    setDeepError("");
     setDeepCopied(true);
     setTimeout(() => setDeepCopied(false), 2000);
   };
@@ -114,15 +120,21 @@ export function DeepDiagnosticPanel({ mode }: DeepDiagnosticPanelProps) {
     URL.revokeObjectURL(url);
   };
 
-  const handleCopyRegions = () => {
+  const handleCopyRegions = async () => {
     if (!regions || regions.length === 0) return;
     const text = regions
       .map(
         (r) =>
-          `${r.game} - ${r.region} (${r.host}): ${r.reachable ? `${r.latency_ms} мс` : "недоступен"}`,
+          `${r.name} — ${r.city} (${r.host}): ${r.reachable && r.latency_ms != null ? `${r.latency_ms} мс` : "недоступен"}`,
       )
       .join("\n");
-    navigator.clipboard.writeText(text);
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      setRegionsError("Не удалось скопировать замеры в буфер обмена.");
+      return;
+    }
+    setRegionsError("");
     setRegionsCopied(true);
     setTimeout(() => setRegionsCopied(false), 2000);
   };

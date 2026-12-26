@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { fetchTgProxy, fetchTgWorker, startTgProxy, stopTgProxy, TgProxyStatus, TgWorkerData } from "../../api";
 
 export const DEFAULT_HOST = "127.0.0.1";
@@ -21,29 +21,41 @@ export function useTgProxy() {
   const [notice, setNotice] = useState("");
   const [worker, setWorker] = useState<TgWorkerData | null>(null);
 
+  const revision = useRef(0);
+  const [pollError, setPollError] = useState("");
   const load = useCallback(async () => {
+    const id = ++revision.current;
     try {
       const data = await fetchTgProxy();
+      if (id !== revision.current) return null;
+      setPollError("");
       setStatus(data);
       return data;
     } catch (e) {
-      setError(String(e instanceof Error ? e.message : e));
+      if (id === revision.current) setPollError(String(e instanceof Error ? e.message : e));
       return null;
     }
   }, []);
 
   useEffect(() => {
     let alive = true;
-    void load().then((data) => {
-      if (!alive || !data) return;
+    let timer: number;
+    let initialized = false;
+    const tick = async () => {
+      const data = await load();
+      if (!alive) return;
+      timer = window.setTimeout(tick, POLL_MS);
+      if (!data || initialized) return;
+      initialized = true;
       if (data.host) setHost(data.host);
       if (data.port) setPort(String(data.port));
       if (data.front && data.front.includes(".")) setDomain(data.front);
-    });
-    const timer = window.setInterval(() => void load(), POLL_MS);
+    };
+    void tick();
     return () => {
       alive = false;
-      window.clearInterval(timer);
+      revision.current++;
+      window.clearTimeout(timer);
     };
   }, [load]);
 
@@ -51,8 +63,8 @@ export function useTgProxy() {
   const link = status?.link ?? "";
 
   async function connect() {
-    const value = Math.floor(Number(port));
-    if (!Number.isFinite(value) || value <= 0 || value > 65535) {
+    const value = Number(port);
+    if (!/^\d+$/.test(port.trim()) || !Number.isInteger(value) || value <= 0 || value > 65535) {
       setError("Порт должен быть числом от 1 до 65535");
       return;
     }
@@ -116,7 +128,7 @@ export function useTgProxy() {
     domain,
     setDomain,
     busy,
-    error,
+    error: error || pollError,
     notice,
     worker,
     connect,

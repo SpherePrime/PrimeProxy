@@ -114,7 +114,7 @@ impl FakeEntry {
             }
             return Ok(());
         }
-        if self.file_name.is_some() || self.hex_value.as_ref().is_none_or(String::is_empty) {
+        if self.file_name.is_some() || self.hex_value.as_ref().map_or(true, String::is_empty) {
             return fail(format!(
                 "{}: для source_kind=hex нужен только hex_value",
                 self.name
@@ -375,7 +375,7 @@ fn validate_database(
             "catalog_meta.schema_version не соответствует PRAGMA user_version".to_string(),
         ));
     }
-    if meta.get("catalog_version").is_none_or(String::is_empty) {
+    if meta.get("catalog_version").map_or(true, String::is_empty) {
         return Err(FakesCatalogError(
             "catalog_meta.catalog_version отсутствует".to_string(),
         ));

@@ -89,6 +89,7 @@ export function isValidPublicIpv4(ip: string): boolean {
 export interface TargetDnsState {
   providerId: DnsProviderId;
   lastResolvedIp?: string;
+  resolvedBy?: DnsProviderId;
   lastLatencyMs?: number;
   lastTested?: number;
   status?: "ok" | "slow" | "failed";
@@ -138,7 +139,6 @@ export async function resolveTargetDns(
     // Для системного не подменяем IP — трафик идёт через стандартный резолвер
     const state: TargetDnsState = {
       providerId: "system",
-      lastLatencyMs: 12,
       lastTested: Date.now(),
       status: "ok",
     };
@@ -150,7 +150,6 @@ export async function resolveTargetDns(
     // Для WARP DoH DNS резолвится внутри туннеля WARP, локальная запись hosts очищается
     const state: TargetDnsState = {
       providerId: "warp",
-      lastLatencyMs: 25,
       lastTested: Date.now(),
       status: "ok",
     };
@@ -164,6 +163,7 @@ export async function resolveTargetDns(
     const state: TargetDnsState = {
       providerId: "auto",
       lastResolvedIp: benchmark.state.lastResolvedIp,
+      resolvedBy: benchmark.bestProvider,
       lastLatencyMs: benchmark.state.lastLatencyMs,
       lastTested: Date.now(),
       status: benchmark.state.status,
@@ -177,7 +177,7 @@ export async function resolveTargetDns(
 
   try {
     const res = await queryDns(domain, serverIp);
-    const latency = typeof res.ms === "number" ? res.ms : 45;
+    const latency = res.ms;
     const ip = (res.addresses || []).find(isValidPublicIpv4);
     const ok = res.ok && Boolean(ip);
 
@@ -186,14 +186,13 @@ export async function resolveTargetDns(
       lastResolvedIp: ip,
       lastLatencyMs: latency,
       lastTested: Date.now(),
-      status: !ok ? "failed" : latency > 120 ? "slow" : "ok",
+      status: !ok ? "failed" : (latency ?? 0) > 120 ? "slow" : "ok",
     };
     saveTargetDns(target, state);
     return state;
   } catch {
     const fallbackState: TargetDnsState = {
       providerId,
-      lastLatencyMs: 999,
       lastTested: Date.now(),
       status: "failed",
     };
@@ -250,9 +249,26 @@ export async function benchmarkAllDnsForDomains(
     state: {
       providerId: bestProvider,
       lastResolvedIp: resolvedIp,
-      lastLatencyMs: minLatency < 90000 ? minLatency : 35,
+      lastLatencyMs: minLatency < 90000 ? minLatency : undefined,
       lastTested: Date.now(),
       status: minLatency < 90000 ? (minLatency > 120 ? "slow" : "ok") : "failed",
     },
   };
+}
+
+export async function resolveHostsRows(domains: string[], state?: TargetDnsState) {
+  const provider = state?.resolvedBy ?? state?.providerId ?? "cloudflare";
+  const server = DNS_PROVIDERS.find((item) => item.id === provider)?.serverIp || "1.1.1.1";
+  const rows = new Map<string, string | null>();
+  await Promise.all(domains.map(async (domain, index) => {
+    const known = index === 0 ? state?.lastResolvedIp : undefined;
+    if (known && isValidPublicIpv4(known)) {
+      rows.set(domain, known);
+      return;
+    }
+    const result = await queryDns(domain, server).catch(() => null);
+    const ip = result?.ok && result.addresses?.find(isValidPublicIpv4);
+    if (ip) rows.set(domain, ip);
+  }));
+  return rows;
 }

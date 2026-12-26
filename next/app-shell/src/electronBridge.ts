@@ -7,6 +7,7 @@ export interface ElevationResult {
 interface ElevationBridge {
   request: (options?: { autostart?: boolean }) => Promise<ElevationResult>;
   takeAutostart: () => Promise<boolean>;
+  onStartBypass: (callback: () => void) => () => void;
 }
 
 export interface FileFilter {
@@ -44,7 +45,7 @@ export interface CheckUpdateResult {
 
 export interface SettingsBridge {
   get: () => Promise<AppSettings>;
-  save: (patch: Partial<AppSettings>) => Promise<{ ok: boolean; settings: AppSettings }>;
+  save: (patch: Partial<AppSettings>) => Promise<{ ok: boolean; settings: AppSettings; error?: string }>;
   checkUpdates: () => Promise<CheckUpdateResult>;
 }
 
@@ -119,6 +120,7 @@ export interface WarpBridge {
 }
 
 interface ShellApi {
+  apiBase?: string;
   elevation?: ElevationBridge;
   files?: FilesBridge;
   settings?: SettingsBridge;
@@ -135,6 +137,10 @@ export function elevationBridge(): ElevationBridge | undefined {
 
 export function filesBridge(): FilesBridge | undefined {
   return shellApi()?.files;
+}
+
+export function getApiBase(): string | undefined {
+  return shellApi()?.apiBase;
 }
 
 const LOCAL_STORAGE_SETTINGS_KEY = "primebypass_settings";
@@ -158,9 +164,7 @@ function readLocalSettings(): AppSettings {
 }
 
 function writeLocalSettings(s: AppSettings) {
-  try {
-    localStorage.setItem(LOCAL_STORAGE_SETTINGS_KEY, JSON.stringify(s));
-  } catch (_) {}
+  localStorage.setItem(LOCAL_STORAGE_SETTINGS_KEY, JSON.stringify(s));
 }
 
 export function settingsBridge(): SettingsBridge {
@@ -175,10 +179,10 @@ export function settingsBridge(): SettingsBridge {
       return { ok: true, settings: next };
     },
     checkUpdates: async () => ({
-      ok: true,
+      ok: false,
       currentVersion: "0.1.0",
       updateAvailable: false,
-      message: "У вас установлена последняя версия PrimeBypass.",
+      message: "Проверка обновлений в браузере недоступна.",
     }),
   };
 }
@@ -237,7 +241,7 @@ export function warpBridge(): WarpBridge {
           const proxyController = new AbortController();
           const proxyTimeout = setTimeout(() => proxyController.abort(), 2500);
           try {
-            const coreBase = import.meta.env.VITE_API || "http://127.0.0.1:7290";
+            const coreBase = getApiBase() || import.meta.env.VITE_API || "http://127.0.0.1:7290";
             const pRes = await fetch(`${coreBase}/api/warp/trace?proxy_port=40000`, {
               signal: proxyController.signal,
             });

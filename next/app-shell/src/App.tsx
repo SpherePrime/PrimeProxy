@@ -12,23 +12,32 @@ import { NavTabs } from "./components/shell/NavTabs";
 import { PageId } from "./components/shell/pages";
 import { TopBar } from "./components/shell/TopBar";
 import { TelegramPage } from "./components/telegram/TelegramPage";
-import { settingsBridge } from "./electronBridge";
+import { elevationBridge, settingsBridge } from "./electronBridge";
 import { useEngineStatus } from "./hooks/useEngineStatus";
 
 export function App() {
   const [page, setPage] = useState<PageId>("bypass");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const engine = useEngineStatus();
+  const [startRequested, setStartRequested] = useState(false);
+
+  useEffect(() => elevationBridge()?.onStartBypass(() => {
+    setPage("bypass");
+    setStartRequested(true);
+  }), []);
 
   useEffect(() => {
+    let active = true;
     settingsBridge()
       .get()
       .then(async (settings) => {
+        if (!active) return;
+        if (settings.autoBypass) setStartRequested(true);
         if (settings.autoTelegram) {
           try {
             const status = await fetchTgProxy();
-            if (!status.running) {
-              await startTgProxy(status.host || "127.0.0.1", status.port || 1080, status.front || "");
+            if (active && !status.running) {
+              await startTgProxy(status.host || "127.0.0.1", status.port || 1443, status.front || "");
             }
           } catch (e) {
             console.error("Auto-start Telegram proxy failed:", e);
@@ -36,6 +45,7 @@ export function App() {
         }
       })
       .catch(() => undefined);
+    return () => { active = false; };
   }, []);
 
   return (
@@ -52,9 +62,8 @@ export function App() {
       />
       <div className="app__body">
         <main className="content" id="main" tabIndex={-1}>
-          <div style={{ display: page === "bypass" || page === "hosts" ? "contents" : "none" }}>
-            <BypassPage />
-          </div>
+          <BypassPage visible={page === "bypass"} startRequested={startRequested} onConsumed={() => setStartRequested(false)} />
+          {page === "hosts" && <HostsPage />}
           {page === "cloudflare" && <CloudflarePage />}
           {page === "check" && <CheckPage onNavigate={setPage} />}
           {page === "logs" && <LogsPage />}

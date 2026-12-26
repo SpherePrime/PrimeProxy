@@ -6,11 +6,13 @@
   "main": "electron/main.cjs",
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "build": "npm run typecheck && vite build",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test",
     "electron:dev": "vite build && electron .",
     "electron:start": "electron .",
     "assets": "electron scripts/brand-assets.cjs",
-    "dist": "vite build && electron-builder --win portable --x64",
+    "dist": "node scripts/verify-windows-engine.cjs && npm run build && electron-builder --win portable --x64",
     "release": "powershell -ExecutionPolicy Bypass -File ../../scripts/build-release.ps1",
     "git:push": "powershell -ExecutionPolicy Bypass -File ../../scripts/commit-and-push.ps1"
   },
@@ -43,6 +45,7 @@
     "files": [
       "dist/**/*",
       "electron/**/*",
+      "build/**/*",
       "package.json"
     ],
     "extraResources": [

@@ -1,5 +1,8 @@
+import { createHostsQueue, limitConcurrency } from "./hostsQueue";
+import { getApiBase } from "./electronBridge";
+
 // Адрес Rust-ядра (sidecar primecore-server).
-const BASE = import.meta.env.VITE_API || "http://127.0.0.1:7290";
+const BASE = getApiBase() || import.meta.env.VITE_API || "http://127.0.0.1:7290";
 
 export const API = BASE;
 
@@ -174,7 +177,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export async function fetchPresets(): Promise<PresetInfo[]> {
-  const response = await fetch(`${BASE}/api/ws/presets`);
+  const response = await fetch(`${BASE}/api/ws/presets`, { signal: AbortSignal.timeout(5000) });
   if (!response.ok) throw await errorFrom(response);
   const body = await response.json();
   return body.presets ?? [];
@@ -182,7 +185,7 @@ export async function fetchPresets(): Promise<PresetInfo[]> {
 
 // Состояние прав: запрашивается один раз при монтировании страницы.
 export async function fetchPrivilege(): Promise<PrivilegeInfo> {
-  const response = await fetch(`${BASE}/api/ws/privilege`);
+  const response = await fetch(`${BASE}/api/ws/privilege`, { signal: AbortSignal.timeout(5000) });
   if (!response.ok) throw await errorFrom(response);
   return response.json();
 }
@@ -244,13 +247,13 @@ export async function stopWs(): Promise<{ ok: boolean }> {
 }
 
 export async function fetchWsStatus(): Promise<WsStatus> {
-  const response = await fetch(`${BASE}/api/ws/status`);
+  const response = await fetch(`${BASE}/api/ws/status`, { signal: AbortSignal.timeout(5000) });
   if (!response.ok) throw await errorFrom(response);
   return response.json();
 }
 
 export async function fetchWsLogs(since: number): Promise<WsLogs> {
-  const response = await fetch(`${BASE}/api/ws/logs?since=${since}`);
+  const response = await fetch(`${BASE}/api/ws/logs?since=${since}`, { signal: AbortSignal.timeout(5000) });
   if (!response.ok) throw await errorFrom(response);
   return response.json();
 }
@@ -324,11 +327,17 @@ export interface DnsQueryResult {
   error?: string;
 }
 
-export async function queryDns(domain: string, server: string): Promise<DnsQueryResult> {
+const dnsSlot = limitConcurrency(4);
+export function queryDns(domain: string, server: string): Promise<DnsQueryResult> {
+  return dnsSlot(() => runDnsQuery(domain, server));
+}
+
+async function runDnsQuery(domain: string, server: string): Promise<DnsQueryResult> {
   const response = await fetch(`${BASE}/api/dns/query`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ domain, server }),
+    signal: AbortSignal.timeout(8000),
   });
   if (!response.ok) throw await errorFrom(response);
   return response.json();
@@ -382,7 +391,7 @@ export interface TgProxyStatus {
 }
 
 export async function fetchTgProxy(): Promise<TgProxyStatus> {
-  const response = await fetch(`${BASE}/api/tg/proxy`);
+  const response = await fetch(`${BASE}/api/tg/proxy`, { signal: AbortSignal.timeout(5000) });
   if (!response.ok) throw await errorFrom(response);
   return response.json();
 }
@@ -432,7 +441,7 @@ export interface HostsFileResponse {
 }
 
 export async function fetchHostsFile(): Promise<HostsFileResponse> {
-  const response = await fetch(`${BASE}/api/hosts/file`);
+  const response = await fetch(`${BASE}/api/hosts/file`, { signal: AbortSignal.timeout(5000) });
   if (!response.ok) throw await errorFrom(response);
   return response.json();
 }
@@ -445,14 +454,17 @@ export interface HostsApplyResponse {
   blocked_count: number;
 }
 
-export async function applyHosts(
+export const updateHosts = createHostsQueue(fetchHostsFile, applyHosts);
+
+async function applyHosts(
   rows: [string, string][],
-  allowIpv6: boolean,
+  previous: [string, string][],
 ): Promise<HostsApplyResponse> {
   const response = await fetch(`${BASE}/api/hosts/apply`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ rows, allow_ipv6: allowIpv6 }),
+    body: JSON.stringify({ rows, allow_ipv6: true, expected_rows: previous }),
+    signal: AbortSignal.timeout(15000),
   });
   if (!response.ok) throw await errorFrom(response);
   return response.json();

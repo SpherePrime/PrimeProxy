@@ -1,12 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  applyHosts,
+  updateHosts,
   fetchCheckSites,
   fetchCheckStatus,
-  fetchHostsFile,
   fetchPresets,
   fetchPrivilege,
-  fetchWarpTunnelStatus,
   fetchWsLogs,
   fetchWsStatus,
   grantPrivilege,
@@ -64,6 +62,7 @@ import {
   DnsProviderId,
   loadTargetDnsMap,
   resolveTargetDns,
+  resolveHostsRows,
   saveTargetDns,
   TargetDnsState,
 } from "./targetDns";
@@ -107,7 +106,7 @@ function findServiceMatch(target: string) {
   );
 }
 
-export function useBypass() {
+export function useBypass(startRequested: boolean, onConsumed: () => void, visible: boolean) {
   const [presets, setPresets] = useState<PresetInfo[]>([]);
   const [search, setSearch] = useState("");
   const [profileMode, setProfileMode] = useState<ProfileMode>(readProfileMode);
@@ -127,7 +126,8 @@ export function useBypass() {
   const [granting, setGranting] = useState(false);
   const [awaitingGrant, setAwaitingGrant] = useState(false);
   const [elevating, setElevating] = useState(false);
-  const [autostart, setAutostart] = useState(false);
+  const [elevatedStart, setElevatedStart] = useState(false);
+  const autostart = elevatedStart || startRequested;
   const [enabledMap, setEnabledMap] = useState<Record<string, boolean>>(loadEnabled);
   const [defaultMap] = useState<Record<string, string>>(loadDefaults);
   const [rankingVersion, setRankingVersion] = useState(0);
@@ -148,6 +148,10 @@ export function useBypass() {
   const reloadCustomServices = useCallback(() => {
     setCustomServices(readCustomServices());
   }, []);
+
+  useEffect(() => {
+    if (visible) reloadCustomServices();
+  }, [visible, reloadCustomServices]);
 
   const groups = useMemo(() => buildGroups(presets), [presets]);
   const universalGroups = groups.filter((g) => isUniversal(g.target));
@@ -255,73 +259,38 @@ export function useBypass() {
   );
 
   const syncHostsForTarget = useCallback(
-    async (target: string, enable: boolean, overrideIp?: string) => {
+    async (target: string, enable: boolean, resolved?: TargetDnsState) => {
+      const match = findServiceMatch(target);
+      if (!match) return;
       try {
-        const match = findServiceMatch(target);
-        if (!match) return;
-        const fileData = await fetchHostsFile();
-        const currentRows = fileData.managed_rows || [];
-
-        let nextRows: [string, string][] = [];
-        if (enable) {
-          let ipToUse = overrideIp;
-          if (!ipToUse) {
-            const targetDns = dnsMap[target] || loadTargetDnsMap()[target];
-            if (targetDns?.providerId === "warp" || targetDns?.providerId === "system") {
-              ipToUse = undefined;
-            } else if (targetDns?.lastResolvedIp) {
-              ipToUse = targetDns.lastResolvedIp;
-            } else {
-              const res = await resolveTargetDns(
-                target,
-                targetDns?.providerId || "auto",
-                match.domains,
-              );
-              ipToUse = res.lastResolvedIp;
-            }
+        await updateHosts(async () => {
+          const dns = resolved ?? loadTargetDnsMap()[target];
+          if (!enable || dns?.providerId === "system" || dns?.providerId === "warp") {
+            return new Map(match.domains.map((name) => [name, null]));
           }
-
-          const domainSet = new Set(match.domains);
-          nextRows = currentRows.filter(([d]) => !domainSet.has(d));
-          if (ipToUse) {
-            for (const domain of match.domains) {
-              nextRows.push([domain, ipToUse]);
-            }
-          }
-        } else {
-          const toRemove = new Set(match.domains);
-          nextRows = currentRows.filter(([d]) => !toRemove.has(d));
-        }
-        await applyHosts(nextRows, true);
+          const state = dns ?? await resolveTargetDns(target, "auto", match.domains);
+          const rows = await resolveHostsRows(match.domains, state);
+          if (!rows.size) throw new Error("DNS не вернул доступных адресов.");
+          return rows;
+        });
       } catch (e) {
-        console.warn("Hosts sync note:", (e as Error).message);
+        setError(`Hosts (${target}): ${(e as Error).message}`);
       }
     },
-    [dnsMap],
+    [],
   );
 
   const disableGameTargetsInMap = useCallback(() => {
-    setEnabledMap((prevMap) => {
-      const nextMap = { ...prevMap };
-      let changed = false;
-      for (const target of Object.keys(nextMap)) {
-        if (isGameTarget(target) && nextMap[target]) {
-          nextMap[target] = false;
-          saveEnabled(target, false);
-          void syncHostsForTarget(target, false);
-          changed = true;
-        }
-      }
-      for (const game of GAME_TARGETS) {
-        if (isEnabled(game, prevMap)) {
-          nextMap[game] = false;
-          saveEnabled(game, false);
-          void syncHostsForTarget(game, false);
-          changed = true;
-        }
-      }
-      return changed ? nextMap : prevMap;
-    });
+    const saved = loadEnabled();
+    const games = new Set([...Object.keys(saved).filter(isGameTarget), ...GAME_TARGETS]);
+    const changes: Record<string, boolean> = {};
+    for (const game of games) {
+      if (!isEnabled(game, saved)) continue;
+      changes[game] = false;
+      saveEnabled(game, false);
+      void syncHostsForTarget(game, false);
+    }
+    if (Object.keys(changes).length) setEnabledMap((prev) => ({ ...prev, ...changes }));
   }, [syncHostsForTarget]);
 
   const disableExcludedTargetInMap = useCallback(
@@ -386,9 +355,11 @@ export function useBypass() {
   }, []);
 
   useEffect(() => {
+    let active = true;
     settingsBridge()
       .get()
       .then((s) => {
+        if (!active) return;
         const mins = s.checkIntervalMinutes || 60;
         setCheckIntervalMinutes(mins);
         setNextCheckSeconds(mins * 60);
@@ -423,7 +394,7 @@ export function useBypass() {
     };
 
     window.addEventListener("pp:settings-changed", onSettingsChanged);
-    return () => window.removeEventListener("pp:settings-changed", onSettingsChanged);
+    return () => { active = false; window.removeEventListener("pp:settings-changed", onSettingsChanged); };
   }, [disableGameTargetsInMap]);
 
   const visibleProfiles = specificGroups.filter((group) => groupMatches(group, search));
@@ -433,46 +404,55 @@ export function useBypass() {
 
   useEffect(() => {
     let alive = true;
-    fetchPresets()
-      .then((list) => alive && setPresets(list))
-      .catch((e) => alive && setPollError(String(e.message)));
-    fetchPrivilege()
-      .then((info) => alive && setPrivilege(info))
-      .catch(() => undefined);
-    return () => {
-      alive = false;
-    };
+    let timer: number;
+    let initialized = false;
+    async function poll() {
+      try {
+        const snapshot = await fetchWsStatus();
+        if (!alive) return;
+        setStatus(snapshot);
+        if (!initialized) {
+          const [list, rights] = await Promise.all([fetchPresets(), fetchPrivilege().catch(() => null)]);
+          if (!alive) return;
+          setPresets(list);
+          setPrivilege(rights);
+          initialized = true;
+        }
+        setPollError("");
+      } catch (e) {
+        initialized = false;
+        if (alive) setPollError((e as Error).message);
+      }
+      if (alive) timer = window.setTimeout(poll, STATUS_POLL_MS);
+    }
+    void poll();
+    return () => { alive = false; window.clearTimeout(timer); };
   }, []);
 
   useEffect(() => {
+    if (!visible) return;
     let alive = true;
-    const pollStatus = () =>
-      fetchWsStatus()
-        .then((s) => {
-          if (!alive) return;
-          setStatus(s);
-          setPollError("");
-        })
-        .catch((e) => alive && setPollError(String(e.message)));
-    const pollLogs = () =>
-      fetchWsLogs(logTotalRef.current)
-        .then((data) => {
-          if (!alive) return;
+    let timer: number;
+    async function pollLogs() {
+      try {
+        const data = await fetchWsLogs(logTotalRef.current);
+        if (!alive) return;
+        if (data.total < logTotalRef.current) {
+          logTotalRef.current = 0;
+          setLogLines([]);
+        } else {
           logTotalRef.current = data.total;
-          setDropped(data.dropped > 0 ? data.dropped : null);
-          if (data.lines.length > 0) setLogLines((prev) => [...prev, ...data.lines].slice(-LOG_KEEP));
-        })
-        .catch(() => undefined);
-    pollStatus();
-    pollLogs();
-    const statusTimer = setInterval(pollStatus, STATUS_POLL_MS);
-    const logTimer = setInterval(pollLogs, LOG_POLL_MS);
-    return () => {
-      alive = false;
-      clearInterval(statusTimer);
-      clearInterval(logTimer);
-    };
-  }, []);
+          if (data.lines.length) setLogLines((prev) => [...prev, ...data.lines].slice(-LOG_KEEP));
+        }
+        setDropped(data.dropped > 0 ? data.dropped : null);
+      } catch {
+        // При восстановлении связи продолжим с последней полученной строки.
+      }
+      if (alive) timer = window.setTimeout(pollLogs, LOG_POLL_MS);
+    }
+    void pollLogs();
+    return () => { alive = false; window.clearTimeout(timer); };
+  }, [visible]);
 
   const startRef = useRef<() => Promise<void>>();
   const stopRef = useRef<() => Promise<void>>();
@@ -483,48 +463,18 @@ export function useBypass() {
     if (startRef.current) await startRef.current();
   }, []);
 
-  const toggleExcludeGames = useCallback(() => {
-    setExcludeGames((prev) => {
-      const next = !prev;
-      saveExcludeGames(next);
-      void settingsBridge().save({ excludeGames: next });
+  const toggleExcludeGames = useCallback(async () => {
+    const next = !excludeGames;
+    try {
+      const result = await settingsBridge().save({ excludeGames: next });
+      if (!result.ok) throw new Error(result.error || "Не удалось сохранить игровой фильтр.");
       window.dispatchEvent(new CustomEvent("pp:settings-changed", { detail: { excludeGames: next } }));
-      if (next) {
-        setEnabledMap((prevMap) => {
-          const nextMap = { ...prevMap };
-          let changed = false;
-          for (const target of Object.keys(nextMap)) {
-            if (isGameTarget(target) && nextMap[target]) {
-              nextMap[target] = false;
-              saveEnabled(target, false);
-              void syncHostsForTarget(target, false);
-              changed = true;
-            }
-          }
-          for (const game of GAME_TARGETS) {
-            if (isEnabled(game, prevMap)) {
-              nextMap[game] = false;
-              saveEnabled(game, false);
-              void syncHostsForTarget(game, false);
-              changed = true;
-            }
-          }
-          return changed ? nextMap : prevMap;
-        });
-        setAutoNote("Игровой фильтр включён: игры (Steam, Epic Games, Microsoft Store) и игровой трафик идут напрямую без перехвата.");
-      } else {
-        setAutoNote("Игровой фильтр выключен: обычный режим обхода.");
-      }
-      setRankingVersion((v) => v + 1);
-      return next;
-    });
-    setLastFullTuneTime(null);
-    if (status?.running) {
-      setTimeout(() => {
-        void restart();
-      }, 100);
+      setAutoNote(next ? "Игровой фильтр включён." : "Игровой фильтр выключен.");
+      if (status?.running) await restart();
+    } catch (e) {
+      setError((e as Error).message);
     }
-  }, [syncHostsForTarget, status?.running, restart]);
+  }, [excludeGames, status?.running, restart]);
 
   const toggleGroup = useCallback(
     (target: string) => {
@@ -534,14 +484,12 @@ export function useBypass() {
         );
         return;
       }
-      setEnabledMap((prev) => {
-        const next = !isEnabled(target, prev);
-        saveEnabled(target, next);
-        void syncHostsForTarget(target, next);
-        return { ...prev, [target]: next };
-      });
+      const next = !isEnabled(target, enabledMap);
+      saveEnabled(target, next);
+      void syncHostsForTarget(target, next);
+      setEnabledMap((prev) => ({ ...prev, [target]: next }));
     },
-    [excludeGames, syncHostsForTarget],
+    [enabledMap, excludeGames, syncHostsForTarget],
   );
 
   const setAllProfiles = useCallback(
@@ -572,7 +520,7 @@ export function useBypass() {
       if (providerId === "warp" || providerId === "system") {
         await syncHostsForTarget(target, false);
       } else if (isEnabled(target, enabledMap)) {
-        await syncHostsForTarget(target, true, res.lastResolvedIp);
+        await syncHostsForTarget(target, true, res);
       }
     },
     [enabledMap, syncHostsForTarget],
@@ -590,7 +538,7 @@ export function useBypass() {
         if (current === "warp" || current === "system") {
           await syncHostsForTarget(target, false);
         } else if (isEnabled(target, enabledMap)) {
-          await syncHostsForTarget(target, true, res.lastResolvedIp);
+          await syncHostsForTarget(target, true, res);
         }
       } finally {
         setTestingDnsTarget(null);
@@ -636,7 +584,7 @@ export function useBypass() {
             const res = await resolveTargetDns(target, "auto", domains);
             setDnsMap((prev) => ({ ...prev, [target]: res }));
             if (isEnabled(target, enabledMap)) {
-              await syncHostsForTarget(target, true, res.lastResolvedIp);
+              await syncHostsForTarget(target, true, res);
             }
           }
         } catch {
@@ -685,7 +633,6 @@ export function useBypass() {
 
       const warpDnsState: TargetDnsState = {
         providerId: "warp",
-        lastLatencyMs: 25,
         lastTested: Date.now(),
         status: "ok",
       };
@@ -1146,14 +1093,7 @@ export function useBypass() {
     setError("");
     try {
       await stopWs();
-      if (warpFallbackTargets.length > 0) {
-        await stopWarpTunnel().catch(() => undefined);
-      } else {
-        const tunnelStatus = await fetchWarpTunnelStatus().catch(() => null);
-        if (tunnelStatus?.running) {
-          await stopWarpTunnel().catch(() => undefined);
-        }
-      }
+      if (warpFallbackTargets.length > 0) await stopWarpTunnel();
       setWarpFallbackTargets([]);
       try {
         localStorage.removeItem("primebypass_warp_fallback");
@@ -1602,7 +1542,6 @@ export function useBypass() {
               for (const t of verifiedWarpTargets) {
                 const warpDns: TargetDnsState = {
                   providerId: "warp",
-                  lastLatencyMs: 25,
                   lastTested: Date.now(),
                   status: "ok",
                 };
@@ -1767,7 +1706,7 @@ export function useBypass() {
               updatedDnsMap[item.target] = bench.state;
               saveTargetDns(item.target, bench.state);
               dnsSyncPromises.push(
-                syncHostsForTarget(item.target, true, bench.state.lastResolvedIp),
+                syncHostsForTarget(item.target, true, bench.state),
               );
             } catch {
               // ignore
@@ -1834,17 +1773,15 @@ export function useBypass() {
 
   useEffect(() => {
     if (profileMode !== "auto") return;
-    const interval = setInterval(() => {
-      setNextCheckSeconds((prev) => {
-        if (prev <= 1) {
-          void runAutoPickRef.current();
-          return checkIntervalMinutes * 60;
-        }
-        return prev - 1;
-      });
-    }, 1000);
+    const interval = setInterval(() => setNextCheckSeconds((prev) => Math.max(0, prev - 1)), 1000);
     return () => clearInterval(interval);
-  }, [profileMode, checkIntervalMinutes]);
+  }, [profileMode]);
+
+  useEffect(() => {
+    if (profileMode !== "auto" || nextCheckSeconds > 0 || autoRunning || pollError) return;
+    setNextCheckSeconds(checkIntervalMinutes * 60);
+    void runAutoPickRef.current();
+  }, [profileMode, nextCheckSeconds, checkIntervalMinutes, autoRunning, pollError]);
 
   useEffect(() => {
     if (
@@ -1873,6 +1810,7 @@ export function useBypass() {
 
   useEffect(() => {
     const onForceFullTune = () => {
+      if (!presets.length || !status || autoRunningRef.current) return;
       try {
         localStorage.removeItem("pp.restart_needed");
         localStorage.removeItem("pp.force_full_tune");
@@ -1887,10 +1825,10 @@ export function useBypass() {
     };
     window.addEventListener("pp:force-full-tune", onForceFullTune);
     return () => window.removeEventListener("pp:force-full-tune", onForceFullTune);
-  }, [chooseProfileMode]);
+  }, [chooseProfileMode, presets.length, status]);
 
   useEffect(() => {
-    if (presets.length === 0 || !status) return;
+    if (presets.length === 0 || !status || autoRunning) return;
     let restart = false;
     let forceFullTune = false;
     try {
@@ -1921,24 +1859,19 @@ export function useBypass() {
         }
       }
     }
-  }, [presets.length, status, chooseProfileMode]);
+  }, [presets.length, status, chooseProfileMode, autoRunning]);
 
   useEffect(() => {
     elevationBridge()
       ?.takeAutostart()
-      .then((flag) => flag && setAutostart(true))
-      .catch(() => undefined);
-    settingsBridge()
-      .get()
-      .then((s) => {
-        if (s.autoBypass) setAutostart(true);
-      })
+      .then((flag) => flag && setElevatedStart(true))
       .catch(() => undefined);
   }, []);
 
   useEffect(() => {
     if (!autostart || presets.length === 0 || !status) return;
-    setAutostart(false);
+    if (startRequested) onConsumed();
+    setElevatedStart(false);
     if (!status.running) void start();
   });
 

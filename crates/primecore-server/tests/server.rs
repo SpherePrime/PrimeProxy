@@ -287,6 +287,38 @@ fn manifest_verify_with_production_fixture() {
 }
 
 #[test]
+fn cors_allows_shell_origins_and_rejects_untrusted_origins() {
+    let base = start_server();
+    let client = Client::new();
+
+    for origin in ["primeproxy://app", "http://localhost:5173", "http://127.0.0.1:5173"] {
+        let response = client
+            .get(format!("{base}/health"))
+            .header("Origin", origin)
+            .send()
+            .expect("запрос от разрешённой оболочки");
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response
+                .headers()
+                .get("access-control-allow-origin")
+                .and_then(|value| value.to_str().ok()),
+            Some(origin)
+        );
+    }
+
+    for origin in ["https://attacker.example", "null"] {
+        let response = client
+            .get(format!("{base}/health"))
+            .header("Origin", origin)
+            .send()
+            .expect("запрос с недоверенного origin");
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert!(response.headers().get("access-control-allow-origin").is_none());
+    }
+}
+
+#[test]
 fn check_lists_mirrors_error_without_network_guarantee() {
     // Рука зеркал без настройки всегда честно говорит «зеркала не настроены»;
     // Forgejo может быть сетевым, поэтому только проверяем поле ok/error.

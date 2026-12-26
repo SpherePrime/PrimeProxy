@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { applyHosts, fetchHostsFile, HostsApplyResponse, HostsFileResponse } from "../../api";
-import { BLOCK_ADDRESS, CATEGORIES, countIn, Service, SERVICES } from "../../data/hostsServices";
+import { updateHosts, fetchHostsFile, HostsApplyResponse, HostsFileResponse } from "../../api";
+import { resolveHostsRows } from "../bypass/targetDns";
+import { CATEGORIES, countIn, Service, SERVICES } from "../../data/hostsServices";
+
+const catalog = new Set(SERVICES.flatMap((service) => service.domains));
+function selectedDomains(file: HostsFileResponse | null) {
+  return new Set((file?.managed_rows ?? []).map(([name]) => name.toLowerCase()).filter((name) => catalog.has(name)));
+}
 
 export function useHosts() {
   const [file, setFile] = useState<HostsFileResponse | null>(null);
@@ -14,11 +20,13 @@ export function useHosts() {
   const [applied, setApplied] = useState<HostsApplyResponse | null>(null);
 
   const load = useCallback(async () => {
+    setLoaded(false);
+    setConfirmOpen(false);
     try {
       const data = await fetchHostsFile();
       setFile(data);
-      setDesired(new Set(data.managed_rows.map((row) => row[0])));
-      setLoaded(true);
+      setDesired(selectedDomains(data));
+      setLoaded(!data.error && data.content !== null);
       setError(null);
     } catch (e) {
       setError(String(e instanceof Error ? e.message : e));
@@ -29,10 +37,13 @@ export function useHosts() {
     void load();
   }, [load]);
 
-  const current = useMemo(() => new Set((file?.managed_rows ?? []).map((row) => row[0])), [file]);
+  const current = useMemo(() => selectedDomains(file), [file]);
   const added = useMemo(() => [...desired].filter((domain) => !current.has(domain)), [desired, current]);
   const removed = useMemo(() => [...current].filter((domain) => !desired.has(domain)), [desired, current]);
-  const dirty = added.length > 0 || removed.length > 0;
+  const repairs = useMemo(() => [...new Set((file?.managed_rows ?? [])
+    .filter(([name, ip]) => ip === "127.0.0.2" && desired.has(name.toLowerCase()))
+    .map(([name]) => name.toLowerCase()))], [file, desired]);
+  const dirty = added.length > 0 || removed.length > 0 || repairs.length > 0;
 
   const unlockedCount = SERVICES.filter((service) => countIn(current, service.domains) === service.domains.length).length;
   const selectedCount = SERVICES.filter((service) => countIn(desired, service.domains) > 0).length;
@@ -68,13 +79,15 @@ export function useHosts() {
   };
 
   const fillAll = () => {
-    setDesired(new Set(SERVICES.flatMap((service) => service.domains)));
+    setDesired(new Set(catalog));
     setNotice(null);
+    setConfirmOpen(false);
   };
 
   const clearAll = () => {
     setDesired(new Set());
     setNotice(null);
+    setConfirmOpen(false);
   };
 
   const reset = () => {
@@ -83,15 +96,24 @@ export function useHosts() {
   };
 
   const apply = async () => {
+    if (!loaded || busy || !dirty) return;
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
-      const rows = [...desired].map((domain): [string, string] => [domain, BLOCK_ADDRESS]);
-      const result = await applyHosts(rows, true);
+      const result = await updateHosts(async () => {
+        const requested = [...added, ...repairs];
+        const rows = await resolveHostsRows(requested);
+        const missing = requested.filter((name) => !rows.has(name));
+        if (missing.length) {
+          throw new Error(`Не удалось получить IP для ${missing.slice(0, 3).join(", ")}. Изменения не записаны.`);
+        }
+        for (const name of removed) rows.set(name, null);
+        return rows;
+      });
       setApplied(result);
       setConfirmOpen(false);
-      setNotice(`Блок записан: ${result.blocked_count} строк, бэкап .primebak создан.`);
+      setNotice(result ? "Изменения записаны в hosts." : "Изменения уже применены.");
       await load();
     } catch (e) {
       setError(String(e instanceof Error ? e.message : e));
@@ -115,6 +137,7 @@ export function useHosts() {
     notice,
     applied,
     added,
+    repairs,
     removed,
     dirty,
     unlockedCount,

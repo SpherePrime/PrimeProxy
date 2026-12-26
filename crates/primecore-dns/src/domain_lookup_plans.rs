@@ -1227,7 +1227,7 @@ pub fn build_site_lines(report: &DomainLookupReport) -> Vec<String> {
     let Some(site) = &report.site else {
         return Vec::new();
     };
-    if site.as_object().is_none_or(|map| map.is_empty()) {
+    if site.as_object().map_or(true, |map| map.is_empty()) {
         return Vec::new();
     }
     let empty_rows: Vec<Value> = Vec::new();

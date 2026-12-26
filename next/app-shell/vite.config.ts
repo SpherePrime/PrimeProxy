@@ -6,10 +6,9 @@ import { resolve } from "path";
 // забирает dist целиком в WebView) — расхождений между платформами нет.
 export default defineConfig({
   plugins: [react()],
-  // Относительные пути активов: Electron грузит dist через file://,
-  // где корневые "/assets/..." не резолвятся (белое окно).
+  // Относительные пути активов работают и в Electron custom protocol, и в WebView.
   base: "./",
-  server: { port: 5173 },
+  server: { port: 5173, strictPort: true },
   build: {
     outDir: "dist",
     sourcemap: true,

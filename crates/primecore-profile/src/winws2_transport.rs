@@ -102,7 +102,7 @@ pub fn parse_out_range_expression(expression: &str, raw_line: &str) -> Option<Ou
             .nth(1)
             .expect("режим после прочерка")
             .to_string();
-        let value: i64 = lowered[2..].parse().expect("число");
+        let value: i64 = lowered[2..].parse().ok()?;
         return Some(OutRangeSettings {
             enabled: true,
             value,

@@ -138,6 +138,18 @@ pub fn parse_doh_template(text: &str) -> Option<DohTemplate> {
     // python urlsplit: порт после «:» имени; у IPv6-имени он после «]».
     let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let authority = &rest[..authority_end];
+    if authority.starts_with('[') {
+        let (_, after_host) = authority.split_once(']')?;
+        if !after_host.is_empty()
+            && (!after_host.starts_with(':') || after_host[1..].parse::<u16>().is_err())
+        {
+            return None;
+        }
+    } else if let Some((_, port)) = authority.rsplit_once(':') {
+        if authority.matches(':').count() == 1 && port.parse::<u16>().is_err() {
+            return None;
+        }
+    }
     let path_and_more = rest.get(authority_end..).unwrap_or("");
     if path_and_more.contains(['?', '#']) {
         // query и fragment у DoH не бывают.
@@ -606,6 +618,8 @@ mod tests {
         assert!(parse_doh_template("localhost").is_none());
         assert!(parse_doh_template("149.112").is_none());
         assert!(parse_doh_template("https://dns.example.com/dns-query?x=1").is_none());
+        assert!(parse_doh_template("https://[2606:4700::1111]:65536/dns-query").is_none());
+        assert!(parse_doh_template("https://[2606:4700::1111]:bad/dns-query").is_none());
     }
 
     #[test]

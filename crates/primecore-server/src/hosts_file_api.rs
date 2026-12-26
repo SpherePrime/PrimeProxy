@@ -44,15 +44,15 @@ pub fn hosts_path() -> String {
 
 /// Тело запроса применения блока.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ApplyRequest {
     /// Пары «домен, ip» желаемого блока.
-    pub rows: Vec<Vec<String>>,
+    pub rows: Rows,
+    #[serde(default)]
+    pub expected_rows: Option<Rows>,
     /// Разрешать IPv6-записи (эталон `allow_ipv6`).
     #[serde(default = "default_true")]
     pub allow_ipv6: bool,
-    /// Путь к файлу (для тестов); пусто — [`hosts_path`].
-    #[serde(default)]
-    pub path: String,
 }
 
 fn default_true() -> bool {
@@ -96,24 +96,36 @@ pub async fn apply(
     State(state): State<WsState>,
     Json(request): Json<ApplyRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let path = if request.path.trim().is_empty() {
-        hosts_path()
-    } else {
-        request.path.clone()
-    };
-    let current = std::fs::read_to_string(&path).unwrap_or_default();
+    tokio::task::spawn_blocking(move || apply_to_path(&state, &hosts_path(), request))
+        .await
+        .map_err(|error| internal(error.to_string()))?
+}
+
+fn apply_to_path(
+    state: &WsState,
+    path: &str,
+    request: ApplyRequest,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    static WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = WRITE_LOCK.lock().map_err(|_| internal("запись hosts недоступна".into()))?;
+    let current = std::fs::read_to_string(path)
+        .map_err(|error| internal(format!("hosts не прочитан, запись отменена: {error}")))?;
     let input_lines: primecore_hosts::Lines =
         current.split_inclusive('\n').map(str::to_string).collect();
-    let rows: Rows = request
-        .rows
-        .iter()
-        .filter_map(|pair| {
-            let mut cells = pair.iter();
-            let domain = cells.next()?.clone();
-            let ip = cells.next()?.clone();
-            Some((domain, ip))
-        })
-        .collect();
+    if let Some(expected) = request.expected_rows {
+        if expected != primecore_hosts::iter_managed_hosts_block_rows(&input_lines) {
+            return Err((StatusCode::CONFLICT, Json(json!({
+                "error": "Содержимое hosts изменилось. Обновите список и повторите попытку."
+            }))));
+        }
+    }
+    let rows = request.rows;
+    if rows.iter().any(|(domain, ip)| {
+        domain.is_empty() || domain.chars().any(|c| c.is_whitespace() || c.is_control() || c == '#')
+            || ip.parse::<std::net::IpAddr>().is_err()
+    }) {
+        return Err((StatusCode::BAD_REQUEST, Json(json!({"error": "Некорректная запись hosts"}))));
+    }
     let (without_block, _removed) = primecore_hosts::remove_managed_hosts_block(&input_lines);
     let (desired, _had) = primecore_hosts::filter_desired_hosts_rows(&rows, request.allow_ipv6);
     let (kept, dropped) = primecore_hosts::drop_conflicting_foreign_rows(&without_block, &desired);
@@ -125,7 +137,9 @@ pub async fn apply(
         .collect();
 
     let content = final_lines.into_iter().collect::<String>();
-    write_hosts_content(&state, &path, &content)?;
+    if content != current {
+        write_hosts_content(state, path, &content)?;
+    }
     Ok(Json(json!({
         "ok": true,
         "path": path,
@@ -253,6 +267,23 @@ fn internal(message: String) -> (StatusCode, Json<Value>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refuses_unreadable_stale_and_invalid_hosts_without_writing() {
+        let file = std::env::temp_dir().join(format!("primecore-guard-{}", std::process::id()));
+        let path = file.to_str().expect("path");
+        let state = WsState::production();
+        let apply = |body| apply_to_path(&state, path, serde_json::from_value(body).unwrap())
+            .expect_err("write must fail").0;
+        std::fs::write(&file, [0xff, 0xfe]).unwrap();
+        assert_eq!(apply(json!({"rows": []})), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(std::fs::read(&file).unwrap(), [0xff, 0xfe]);
+        std::fs::write(&file, "# keep\n").unwrap();
+        assert_eq!(apply(json!({"rows": [], "expected_rows": [["a.test","1.2.3.4"]]})), StatusCode::CONFLICT);
+        assert_eq!(apply(json!({"rows": [["a.test\nb.test","1.2.3.4"]]})), StatusCode::BAD_REQUEST);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "# keep\n");
+        std::fs::remove_file(file).unwrap();
+    }
 
     /// Конвейер применения (без записи) на временных данных: блок
     /// вставляется, чужие конфликтные строки уходят.

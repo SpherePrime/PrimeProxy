@@ -22,10 +22,10 @@ export function HostsPage() {
             Сервисы <em>в один клик</em>
           </>
         }
-        lead="Включите сервис тумблером и нажмите «Применить» — он откроется без запуска обхода."
+        lead="При применении приложение запросит IPv4 для каждого нового домена у Cloudflare DNS и запишет адреса в hosts."
         actions={
           <span className="chip chip--accent">
-            разблокировано {model.unlockedCount} из {SERVICES.length}
+            настроено {model.unlockedCount} из {SERVICES.length}
           </span>
         }
       />
@@ -44,11 +44,11 @@ export function HostsPage() {
           >
             <div className="toolbar">
               <SearchBox value={model.search} onChange={model.setSearch} placeholder="Найти сервис или домен…" />
-              <button type="button" className="btn btn--outline btn--sm" onClick={model.fillAll} disabled={model.busy}>
+              <button type="button" className="btn btn--outline btn--sm" onClick={model.fillAll} disabled={model.busy || !model.loaded}>
                 <IconUnlock size={14} />
                 Все
               </button>
-              <button type="button" className="btn btn--ghost btn--sm" onClick={model.clearAll} disabled={model.busy}>
+              <button type="button" className="btn btn--ghost btn--sm" onClick={model.clearAll} disabled={model.busy || !model.loaded}>
                 <IconLock size={14} />
                 Очистить
               </button>
@@ -71,7 +71,7 @@ export function HostsPage() {
                           service={service}
                           desired={model.desired}
                           current={model.current}
-                          disabled={model.busy}
+                          disabled={model.busy || !model.loaded}
                           onToggle={model.toggleService}
                         />
                       ))}

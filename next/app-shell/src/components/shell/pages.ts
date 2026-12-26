@@ -19,6 +19,7 @@ export interface NavPage {
 
 export const NAV_PAGES: NavPage[] = [
   { id: "bypass", title: "Обход", icon: IconShield },
+  { id: "hosts", title: "Сервисы", icon: IconUnlock },
   { id: "cloudflare", title: "Cloudflare WARP", icon: IconBolt },
   { id: "check", title: "Проверка", icon: IconSearch },
   { id: "logs", title: "Анализ лога", icon: IconChart },
