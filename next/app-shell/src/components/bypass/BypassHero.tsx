@@ -40,6 +40,14 @@ function stateCopy(model: BypassModel) {
       note: `Авто-подбор: проверено ${model.autoProgress.done} из ${model.autoProgress.total}. Ищу оптимальные профили${model.excludeGames ? " (игры не затрагиваются)" : ""}.`,
     };
   }
+  if (model.effectiveMode === "system") {
+    return {
+      word: model.running ? <>Обход <em>включён</em></> : <>Обход выключен</>,
+      note: model.systemStrategy
+        ? `${model.running ? "Работает" : "Выбрана"} стратегия «${model.systemStrategy}» для веб-трафика всей системы.`
+        : "Выберите стратегию для всей системы в профилях обхода.",
+    };
+  }
   if (model.running) {
     return {
       word: (
@@ -58,7 +66,9 @@ function stateCopy(model: BypassModel) {
     note:
       model.effectiveMode === "auto"
         ? "Проверим доступность сайтов и подберём профили для тех, которые не открываются напрямую."
-        : `Нажмите кнопку — обход включится выборочно для отмеченных сервисов: ${targetSummary(model)}.`,
+        : model.enabledTargets.length
+          ? `Нажмите «Включить», чтобы применить обход для: ${targetSummary(model)}.`
+          : "Выберите сервисы ниже или добавьте домен в разделе «Мои сайты».",
   };
 }
 
@@ -72,7 +82,7 @@ export function BypassHero({ model }: { model: BypassModel }) {
       <PowerButton
         on={model.running}
         busy={model.busy}
-        disabled={!model.status || (!model.running && model.status.root === null) || !model.presets.length || model.offline || model.autoRunning}
+        disabled={!model.status || (!model.running && (model.status.root === null || (model.effectiveMode === "system" && !model.systemStrategy))) || !model.presets.length || model.offline || model.autoRunning}
         label={model.busy ? "подождите" : model.running ? "выключить" : "включить"}
         onClick={() => void (model.running ? model.stop() : model.start())}
       />
@@ -88,10 +98,10 @@ export function BypassHero({ model }: { model: BypassModel }) {
           items={[
             {
               label: "Режим",
-              value: model.effectiveMode === "auto" ? "авто-подбор" : "выборочно",
+              value: { auto: "автоподбор", profiles: "выборочно", system: "вся система" }[model.effectiveMode],
               tone: model.effectiveMode === "auto" ? "tone-ok" : undefined,
             },
-            {
+            model.effectiveMode === "system" ? { label: "Трафик", value: "веб" } : {
               label: "Сервисы",
               value:
                 model.effectiveMode === "auto"

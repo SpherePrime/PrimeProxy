@@ -1,7 +1,6 @@
 import { SERVICES } from "../../data/hostsServices";
 import { IconLock, IconUnlock } from "../Icons";
 import { EmptyState } from "../ui/EmptyState";
-import { Notice } from "../ui/Notice";
 import { PageHead } from "../ui/PageHead";
 import { Panel } from "../ui/Panel";
 import { SearchBox } from "../ui/SearchBox";
@@ -18,18 +17,13 @@ export function HostsPage() {
       <PageHead
         eyebrow="Разблокировка"
         title={<>Настройка <em>сервисов</em></>}
-        lead="Выберите сервисы и нажмите «Применить». Адреса доменов будут получены через Cloudflare DNS и записаны в hosts."
+        lead="Выберите сервисы и нажмите «Применить». Перед записью в hosts приложение проверит адреса через Cloudflare DNS."
         actions={
           <span className="chip chip--accent">
             {model.loaded ? `полностью ${model.unlockedCount} из ${SERVICES.length} · частично ${model.partialCount}` : "hosts"}
           </span>
         }
       />
-
-      <div className="notices">
-        {model.error && <Notice tone="error">{model.error}</Notice>}
-        {model.notice && <Notice tone="ok">{model.notice}</Notice>}
-      </div>
 
       <div className="layout hosts-layout">
         <div className="layout__main">
@@ -66,6 +60,7 @@ export function HostsPage() {
                           service={service}
                           desired={model.desired}
                           current={model.current}
+                          unresolved={model.unresolved}
                           disabled={model.busy || !model.loaded}
                           onToggle={model.toggleService}
                         />

@@ -98,9 +98,8 @@ export async function fetchServerCheck(domain: string): Promise<ServerCheckRespo
 export interface PresetInfo {
   name: string;
   description: string;
-  // Целевые сервисы пресета (["YouTube"], ["Discord"], ["Общий"]…); бэкенд
-  // пишет их в параллельной ветке, пока поле может отсутствовать.
   targets?: string[];
+  strategy?: boolean;
 }
 
 // `GET /api/ws/privilege` — состояние прав администратора на стороне ядра.
@@ -126,7 +125,17 @@ export interface WsPresetDetail {
 
 export type HostlistMode = "none" | "hostlist" | "autohostlist";
 
+export interface WsSelection {
+  names: string[];
+  system_wide?: boolean;
+  custom_sites?: { name: string; domains: string[] }[];
+}
+
 export interface WsStatus {
+  system_wide?: boolean;
+  custom_sites?: WsSelection["custom_sites"];
+  hostlist_mode?: HostlistMode;
+  game_filter?: boolean;
   running: boolean;
   pid: number | null;
   preset: string | null;
@@ -212,10 +221,8 @@ export async function fetchPreset(name: string): Promise<WsPresetDetail> {
   return response.json();
 }
 
-// Старт: names — по одному выбранному пресету от каждой включённой группы.
-// 400 может нести tail (вывод dry-run), 409 — «нет прав» либо «уже запущено».
 export async function startWs(
-  names: string[],
+  selection: WsSelection,
   qnum: number,
   hostlistMode: HostlistMode,
   gameFilter?: boolean,
@@ -225,9 +232,11 @@ export async function startWs(
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      names,
+      names: selection.names,
+      custom_sites: selection.custom_sites,
+      system_wide: selection.system_wide,
       qnum,
-      hostlist_mode: hostlistMode,
+      hostlist_mode: selection.system_wide ? "none" : hostlistMode,
       game_filter: Boolean(gameFilter),
     }),
   });
@@ -304,6 +313,46 @@ export async function fetchCheckSites(
   const result = await response.json();
   if (!result.ok) throw new Error(result.error || "Ядро не подтвердило запуск проверки.");
   return result;
+}
+
+export async function probeSites(
+  domains: string[],
+  options: { timeoutMs?: number; attempts?: number } = {},
+  progress?: (results: SiteCheckResult[]) => void,
+  signal?: AbortSignal,
+): Promise<SiteCheckResult[]> {
+  const results: SiteCheckResult[] = [];
+  const unique = [...new Set(domains)];
+  const batchSize = 64;
+  for (let offset = 0; offset < unique.length; offset += batchSize) {
+    signal?.throwIfAborted();
+    const batch = unique.slice(offset, offset + batchSize);
+    const job = await fetchCheckSites(batch, options);
+    const interval = options.timeoutMs ? 300 : 1000;
+    const limit = options.timeoutMs ? 48000 : 120000;
+    const deadline = Date.now() + limit;
+    for (;;) {
+      await new Promise((resolve) => setTimeout(resolve, interval));
+      signal?.throwIfAborted();
+      const check = await fetchCheckStatus();
+      if (check.started_at !== job.started_at) throw new Error("Уже начата другая проверка сайтов.");
+      if (check.done) {
+        const byDomain = new Map(check.results.map((item) => [item.domain.toLowerCase(), item]));
+        for (const domain of batch) {
+          const item = byDomain.get(domain.toLowerCase());
+          if (!item || (item.status !== "blocked" && !Number.isFinite(item.ms))) {
+            throw new Error(`Нет результата проверки для ${domain}.`);
+          }
+          results.push({ ...item, domain });
+        }
+        progress?.([...results]);
+        break;
+      }
+      if (Date.now() > deadline) throw new Error(`Проверка не завершилась за ${limit / 1000} с.`);
+      progress?.([...results, ...check.results]);
+    }
+  }
+  return results;
 }
 
 export async function fetchCheckStatus(): Promise<CheckSitesStatus> {

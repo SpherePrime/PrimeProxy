@@ -174,13 +174,18 @@ export function DeepDiagnosticPanel({ mode }: DeepDiagnosticPanelProps) {
   };
 
   const handleAddCustomDomain = (domain: string) => {
-    addCustomService(domain, [domain], "site");
+    try {
+      addCustomService(domain, [domain], "site");
+    } catch (error) {
+      setDeepError((error as Error).message);
+      return;
+    }
     setAddedDomains((prev) => {
       const next = new Set(prev);
       next.add(domain.toLowerCase());
       return next;
     });
-    setAddedNotice(`Домен ${domain} добавлен в «Свои сайты» (раздел «Обход»).`);
+    setAddedNotice(`Домен ${domain} добавлен в «Обход → Мои сайты».`);
   };
 
   const handleRunBufferbloat = async () => {
@@ -373,7 +378,7 @@ export function DeepDiagnosticPanel({ mode }: DeepDiagnosticPanelProps) {
           ) : (
             <EmptyState title="Выберите сервис или введите домен">
               Проверка покажет, какие именно CDN- и API-хосты не открываются, чтобы их можно было
-              сразу добавить в «Свои сайты».
+              сразу добавить в «Мои сайты».
             </EmptyState>
           )}
         </Panel>

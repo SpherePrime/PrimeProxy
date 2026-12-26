@@ -2,12 +2,82 @@
   grid-template-columns: auto minmax(0, 1fr);
 }
 
+.hero--compact .hero__note { overflow-wrap: anywhere; }
+
 .profiles-panel__controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.my-sites, .strategy-picker {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+
+.my-sites {
+  margin-bottom: 18px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  background: var(--surface-2);
+}
+
+.site-toolbar, .my-site, .site-toolbar h3 {
   display: flex;
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
 }
+
+.site-toolbar { justify-content: space-between; }
+.site-toolbar .search { flex: 0 1 255px; }
+.site-note, .my-site__details span, .strategy-option small {
+  color: var(--text-dim);
+  font-size: 12.5px;
+  line-height: 1.5;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.my-site { border-top: 1px solid var(--line); padding-top: 12px; }
+.my-site__details { flex: 1 1 155px; min-width: 0; overflow-wrap: anywhere; }
+.my-site__details span, .strategy-option small { display: block; margin-top: 3px; }
+.my-site .dropdown { flex: 0 1 208px; min-width: 0; }
+.my-site .dropdown__menu { max-height: 210px; }
+.strategy-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(275px, 100%), 1fr));
+  gap: 10px;
+}
+.strategy-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  text-align: left;
+  padding: 16px;
+  color: var(--text);
+  border-radius: var(--r-md);
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.strategy-option:hover:not(:disabled) { border-color: var(--line-strong); }
+.strategy-option:disabled { cursor: default; }
+.strategy-option[aria-pressed=true] { border-color: var(--accent); background: rgba(255,106,53,.08); }
+.strategy-mark {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 1px solid var(--text-mute);
+  display: grid;
+  place-items: center;
+}
+.strategy-option[aria-pressed=true] .strategy-mark { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 
 .btn-game-filter {
   display: inline-flex;

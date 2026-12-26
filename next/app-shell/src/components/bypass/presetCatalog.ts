@@ -1,4 +1,4 @@
-import { PresetInfo } from "../../api";
+import type { PresetInfo, WsSelection } from "../../api";
 import type { CustomService } from "./customServices";
 
 export const GROUP_ORDER = [
@@ -38,7 +38,6 @@ export const GROUP_ORDER = [
   "Notion",
   "Fandom",
   "Vencord",
-  "Мои сайты",
 ] as const;
 
 const PROFILE_CATEGORIES: Array<{ title: string; targets: string[] }> = [
@@ -55,7 +54,7 @@ const PROFILE_CATEGORIES: Array<{ title: string; targets: string[] }> = [
     title: "Инфраструктура",
     targets: ["Google", "Google бэкенд", "Cloudflare", "Amazon", "Apple", "GitHub", "Speedtest"],
   },
-  { title: "Разное", targets: ["Торренты", "Obsidian", "Notion", "Fandom", "Vencord", "Мои сайты"] },
+  { title: "Разное", targets: ["Торренты", "Obsidian", "Notion", "Fandom", "Vencord"] },
 ];
 
 const DEFAULT_ON = new Set<string>(["Все сайты"]);
@@ -97,7 +96,6 @@ const TARGET_DESCRIPTIONS: Record<string, string> = {
   Notion: "заметки и рабочие пространства",
   Fandom: "вики и фан-порталы",
   Vencord: "модификация клиента Discord",
-  "Мои сайты": "ваши собственные списки доменов",
 };
 
 const TARGET_PROBES: Record<string, string> = {
@@ -395,10 +393,27 @@ export function mapExeToCatalogTarget(exeName: string): string | null {
   return null;
 }
 
-export type ProfileMode = "auto" | "profiles";
+export type ProfileMode = "auto" | "profiles" | "system";
+
+export function selectStrategies(profiles: Record<string, string>, services: CustomService[]): WsSelection {
+  const names = new Set<string>();
+  const custom_sites: NonNullable<WsSelection["custom_sites"]> = [];
+  for (const [target, name] of Object.entries(profiles)) {
+    const custom = services.find((s) => s.name === target);
+    if (!name) throw new Error(`Для «${target}» нет подходящей стратегии.`);
+    if (custom) {
+      if (!custom.domains.length) throw new Error(`Добавьте домены для «${target}» в разделе «Мои сайты».`);
+      custom_sites.push({ name, domains: custom.domains });
+    } else {
+      names.add(name);
+    }
+  }
+  return { names: [...names], custom_sites };
+}
 
 export interface PresetGroup {
   target: string;
+  custom?: boolean;
   presets: PresetInfo[];
 }
 
@@ -430,6 +445,7 @@ export function buildGroups(presets: PresetInfo[]): PresetGroup[] {
   for (const preset of presets) {
     const targets = preset.targets && preset.targets.length > 0 ? preset.targets : ["Общий"];
     for (const target of targets) {
+      if (target === "Мои сайты") continue;
       const bucket = map.get(target);
       if (bucket) bucket.push(preset);
       else map.set(target, [preset]);
@@ -450,9 +466,7 @@ export function buildGroups(presets: PresetInfo[]): PresetGroup[] {
 }
 
 export function isEnabled(target: string, saved: Record<string, boolean>): boolean {
-  const stored = saved[target];
-  if (stored === undefined) return DEFAULT_ON.has(target);
-  return stored;
+  return Object.hasOwn(saved, target) ? saved[target] : DEFAULT_ON.has(target);
 }
 
 export function isUniversal(target: string): boolean {
@@ -507,7 +521,7 @@ export function loadDefaults(): Record<string, string> {
 export function readProfileMode(): ProfileMode {
   try {
     const val = localStorage.getItem(PROFILE_MODE_KEY);
-    return val === "profiles" ? "profiles" : "auto";
+    return val === "profiles" || val === "system" ? val : "auto";
   } catch {
     return "auto";
   }

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { fetchRunningApps, RunningAppInfo } from "../../api";
 import { filesBridge } from "../../electronBridge";
@@ -10,23 +10,29 @@ interface CustomServiceModalProps {
   isOpen: boolean;
   onClose: () => void;
   service?: CustomService | null;
-  onSaved: () => void;
+  auto: boolean;
 }
 
-export function CustomServiceModal({ isOpen, onClose, service, onSaved }: CustomServiceModalProps) {
+export function CustomServiceModal({ isOpen, onClose, service, auto }: CustomServiceModalProps) {
   const [kind, setKind] = useState<"site" | "app">(service?.kind || "site");
   const [name, setName] = useState(service?.name || "");
   const [domainsText, setDomainsText] = useState((service?.domains || []).join("\n"));
   const [exePath, setExePath] = useState(service?.exePath || "");
   const [processesText, setProcessesText] = useState((service?.processes || []).join(", "));
   const [error, setError] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const [showRunningPicker, setShowRunningPicker] = useState(false);
   const [runningApps, setRunningApps] = useState<RunningAppInfo[]>([]);
   const [loadingRunning, setLoadingRunning] = useState(false);
   const [runningError, setRunningError] = useState<string | null>(null);
 
+  const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     if (!isOpen) return;
+    const modal = dialog.current!;
+    modal.showModal();
+    modal.querySelector<HTMLInputElement>("#site-title")?.focus();
+    setConfirmDelete(false);
     setKind(service?.kind || "site");
     setName(service?.name || "");
     setDomainsText((service?.domains || []).join("\n"));
@@ -35,6 +41,7 @@ export function CustomServiceModal({ isOpen, onClose, service, onSaved }: Custom
     setError(null);
     setShowRunningPicker(false);
     setRunningError(null);
+    return () => modal.close();
   }, [isOpen, service]);
 
   if (!isOpen) return null;
@@ -89,16 +96,11 @@ export function CustomServiceModal({ isOpen, onClose, service, onSaved }: Custom
         }
       }
     } catch (e) {
-      console.error("Failed to pick exe:", e);
+      setError(`Не удалось выбрать файл: ${(e as Error).message}`);
     }
   };
 
   const handleSave = () => {
-    if (!name.trim()) {
-      setError(kind === "app" ? "Укажите название программы или игры" : "Укажите название сервиса или сайта");
-      return;
-    }
-
     const domains = domainsText
       .split(/[\n,;]+/)
       .map((d) => d.trim())
@@ -109,7 +111,7 @@ export function CustomServiceModal({ isOpen, onClose, service, onSaved }: Custom
       .map((p) => p.trim())
       .filter(Boolean);
 
-    if (kind === "site" && domains.length === 0) {
+    if (domains.length === 0) {
       setError("Укажите хотя бы один домен (например, site.com)");
       return;
     }
@@ -119,32 +121,35 @@ export function CustomServiceModal({ isOpen, onClose, service, onSaved }: Custom
       return;
     }
 
-    if (service) {
-      updateCustomService(service.id, name, domains, kind, exePath, processes);
-    } else {
-      addCustomService(name, domains, kind, exePath, processes);
+    try {
+      if (service) updateCustomService(service.id, name, domains, kind, exePath, processes);
+      else addCustomService(name, domains, kind, exePath, processes);
+      onClose();
+    } catch (error) {
+      setError((error as Error).message);
     }
-    onSaved();
-    onClose();
   };
 
   const handleDelete = () => {
-    if (service) {
+    if (!service) return;
+    if (!confirmDelete) return setConfirmDelete(true);
+    try {
       removeCustomService(service.id);
-      onSaved();
       onClose();
+    } catch (error) {
+      setError((error as Error).message);
     }
   };
 
   return createPortal(
-    <div className="modal-backdrop" onClick={onClose} role="dialog" aria-modal="true">
+    <dialog ref={dialog} className="modal-backdrop" onClick={onClose} onCancel={onClose} aria-labelledby="site-modal-title">
       <div className="modal-dialog" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 500 }}>
         <div className="modal-header">
           <div className="modal-title-group">
             {kind === "app" ? <IconApp size={20} className="modal-icon" /> : <IconGlobe size={20} className="modal-icon" />}
-            <h2 className="modal-title">
+            <h2 className="modal-title" id="site-modal-title">
               {service ? "Редактировать" : "Добавить"}{" "}
-              {kind === "app" ? "приложение или игру" : "свой сервис или сайт"}
+              {kind === "app" ? "домены приложения" : "сайт"}
             </h2>
           </div>
           <button type="button" className="modal-close" onClick={onClose} aria-label="Закрыть">
@@ -152,14 +157,13 @@ export function CustomServiceModal({ isOpen, onClose, service, onSaved }: Custom
           </button>
         </div>
 
-        <div className="modal-body" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-          {error && <div className="notice notice--error">{error}</div>}
+        {error && <div role="alert" className="notice notice--error" style={{ overflowWrap: "anywhere", maxHeight: "20vh", overflowY: "auto" }}>{error}</div>}
+        <div className="modal-body" onChange={() => { setConfirmDelete(false); setError(null); }} style={{ gap: 14 }}>
 
-          {/* Переключатель типа: Сайт или Приложение */}
-          <div style={{ display: "flex", gap: 8, background: "rgba(255, 255, 255, 0.04)", padding: 4, borderRadius: 8 }}>
+          <div className="segmented">
             <button
               type="button"
-              className={`btn btn--sm ${kind === "site" ? "btn--accent" : "btn--ghost"}`}
+              className={`segmented__item ${kind === "site" ? "is-active" : ""}`}
               style={{ flex: 1 }}
               onClick={() => {
                 setKind("site");
@@ -167,11 +171,11 @@ export function CustomServiceModal({ isOpen, onClose, service, onSaved }: Custom
               }}
             >
               <IconGlobe size={14} />
-              <span>Сайт / Домены</span>
+              <span>Сайт</span>
             </button>
             <button
               type="button"
-              className={`btn btn--sm ${kind === "app" ? "btn--accent" : "btn--ghost"}`}
+              className={`segmented__item ${kind === "app" ? "is-active" : ""}`}
               style={{ flex: 1 }}
               onClick={() => {
                 setKind("app");
@@ -179,18 +183,16 @@ export function CustomServiceModal({ isOpen, onClose, service, onSaved }: Custom
               }}
             >
               <IconApp size={14} />
-              <span>Приложение / Игра (.exe)</span>
+              <span>Приложение</span>
             </button>
           </div>
 
           <div className="field">
-            <label className="field__label">
-              {kind === "app" ? "Название приложения или игры" : "Название сервиса или сайта"}
-            </label>
-            <input
+            <label className="field__label" htmlFor="site-title">Название · необязательно</label>
+            <input id="site-title" maxLength={80}
               type="text"
               className="input"
-              placeholder={kind === "app" ? "Например: Telegram, Steam, CS2" : "Например: YouTube, RuTracker, Мой сайт"}
+              placeholder="По умолчанию — первый домен"
               value={name}
               onChange={(e) => {
                 setName(e.target.value);
@@ -202,9 +204,9 @@ export function CustomServiceModal({ isOpen, onClose, service, onSaved }: Custom
           {kind === "app" && (
             <>
               <div className="field">
-                <label className="field__label">Исполняемый файл (.exe)</label>
+                <label className="field__label" htmlFor="site-exe">Исполняемый файл (.exe)</label>
                 <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                  <input
+                  <input id="site-exe"
                     type="text"
                     className="input"
                     placeholder="C:\Program Files\App\app.exe или имя файла"
@@ -272,42 +274,37 @@ export function CustomServiceModal({ isOpen, onClose, service, onSaved }: Custom
               </div>
 
               <div className="field">
-                <label className="field__label">Имена процессов (через запятую)</label>
-                <input
+                <label className="field__label" htmlFor="site-processes">Имена процессов (через запятую)</label>
+                <input id="site-processes"
                   type="text"
                   className="input"
                   placeholder="telegram.exe, telegram_updater.exe"
                   value={processesText}
                   onChange={(e) => setProcessesText(e.target.value)}
                 />
-                <span className="field__hint">
-                  PrimeBypass перехватывает весь исходящий сетевой трафик этих процессов для обхода блокировок.
+                <span className="site-note">
+                  Процессы сохраняются для справки. Обход работает по доменам, а не по файлу .exe.
                 </span>
               </div>
             </>
           )}
 
           <div className="field">
-            <label className="field__label">
-              {kind === "app" ? "Домены и адреса серверов (опционально)" : "Домены и адреса (через запятую или с новой строки)"}
-            </label>
-            <textarea
-              className="input"
+            <label className="field__label" htmlFor="site-domains">Домены или ссылки</label>
+            <textarea id="site-domains"
+              className="textarea"
               rows={3}
-              placeholder={
-                kind === "app"
-                  ? "api.telegram.org, t.me (если программа ходит по доменам)"
-                  : "rutracker.org, rutracker.net, api.rutracker.cc"
-              }
+              placeholder="example.com, https://cdn.example.net/video"
               value={domainsText}
               onChange={(e) => {
                 setDomainsText(e.target.value);
                 setError(null);
               }}
-              style={{ resize: "vertical", fontFamily: "var(--font-mono)", fontSize: 12 }}
+              style={{ minHeight: 78 }}
             />
-            <span className="field__hint">
-              В автоматическом режиме доступность этих адресов будет регулярно проверяться раз в час.
+            <span className="site-note">
+              Через запятую или с новой строки. Путь и параметры ссылки не сохраняются.
+              {auto ? " Автоподбор проверит домены при следующей проверке." : " Стратегию можно сменить в «Моих сайтах»."}
             </span>
           </div>
         </div>
@@ -318,11 +315,12 @@ export function CustomServiceModal({ isOpen, onClose, service, onSaved }: Custom
               <button
                 type="button"
                 className="btn btn--danger btn--sm"
+                onBlur={() => setConfirmDelete(false)}
                 onClick={handleDelete}
                 title="Удалить пользовательский сервис"
               >
                 <IconTrash size={14} />
-                <span>Удалить</span>
+                <span>{confirmDelete ? "Точно удалить?" : "Удалить"}</span>
               </button>
             )}
           </div>
@@ -338,7 +336,7 @@ export function CustomServiceModal({ isOpen, onClose, service, onSaved }: Custom
           </div>
         </div>
       </div>
-    </div>,
+    </dialog>,
     document.body,
   );
 }

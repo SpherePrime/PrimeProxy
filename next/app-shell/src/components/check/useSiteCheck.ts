@@ -1,70 +1,36 @@
-import { useEffect, useMemo, useState } from "react";
-import { fetchCheckSites, fetchCheckStatus, SiteCheckResult } from "../../api";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { probeSites, SiteCheckResult } from "../../api";
 import { ALL_DOMAINS, CheckGroup } from "../../data/checkDomains";
 import { readCustomServices } from "../bypass/customServices";
 
-const MAX_POLLS = 120;
-
 export function useSiteCheck() {
-  const customDomains = useMemo(
-    () => readCustomServices().flatMap((s) => s.domains),
-    [],
-  );
+  const [customServices, setCustomServices] = useState(readCustomServices);
+  const customDomains = useMemo(() => customServices.flatMap((s) => s.domains), [customServices]);
   const allAvailableDomains = useMemo(
     () => Array.from(new Set([...ALL_DOMAINS, ...customDomains])),
     [customDomains],
   );
 
   const [checked, setChecked] = useState<Record<string, boolean>>(() =>
-    Object.fromEntries(
-      Array.from(new Set([...ALL_DOMAINS, ...readCustomServices().flatMap((s) => s.domains)])).map(
-        (domain) => [domain, true],
-      ),
-    ),
+    Object.fromEntries(allAvailableDomains.map((domain) => [domain, true])),
   );
-  const [job, setJob] = useState<number | null>(null);
-  const [starting, setStarting] = useState(false);
-  const running = starting || job !== null;
+  useEffect(() => {
+    const reload = () => {
+      const sites = readCustomServices();
+      setCustomServices(sites);
+      setChecked((prev) => ({ ...Object.fromEntries(sites.flatMap((s) => s.domains.map((d) => [d, true]))), ...prev }));
+    };
+    window.addEventListener("pp:sites-changed", reload);
+    return () => window.removeEventListener("pp:sites-changed", reload);
+  }, []);
+  const [running, setRunning] = useState(false);
+  const controller = useRef<AbortController>();
   const [finished, setFinished] = useState(false);
   const [results, setResults] = useState<SiteCheckResult[]>([]);
   const [total, setTotal] = useState(0);
   const [error, setError] = useState("");
 
-  useEffect(() => {
-    if (job === null) return;
-    let timer: number;
-    let alive = true;
-    let attempts = 0;
-    const tick = async () => {
-      attempts += 1;
-      try {
-        const status = await fetchCheckStatus();
-        if (!alive) return;
-        if (status.started_at !== job) throw new Error("Уже начата другая проверка сайтов.");
-        setResults(status.results ?? []);
-        if (status.done) {
-          setFinished(true);
-          setJob(null);
-          return;
-        }
-        if (attempts >= MAX_POLLS) {
-          setError(`Проверка не завершилась за ${MAX_POLLS} с`);
-          setJob(null);
-          return;
-        }
-        timer = window.setTimeout(tick, 1000);
-      } catch (e) {
-        if (!alive) return;
-        setError(String((e as Error).message));
-        setJob(null);
-      }
-    };
-    void tick();
-    return () => {
-      alive = false;
-      window.clearTimeout(timer);
-    };
-  }, [job]);
+  useEffect(() => () => controller.current?.abort(), []);
 
   const toggle = (domain: string) => setChecked((prev) => ({ ...prev, [domain]: !prev[domain] }));
 
@@ -94,15 +60,16 @@ export function useSiteCheck() {
     setResults([]);
     setFinished(false);
     setTotal(domains.length);
-    setStarting(true);
+    const current = new AbortController();
+    controller.current = current;
+    setRunning(true);
     try {
-      const started = await fetchCheckSites(domains);
-      setJob(started.started_at);
-      setTotal(started.count);
+      await probeSites(domains, {}, setResults, current.signal);
+      setFinished(true);
     } catch (e) {
-      setError(String((e as Error).message));
+      if (!current.signal.aborted) setError((e as Error).message);
     } finally {
-      setStarting(false);
+      setRunning(false);
     }
   }
 
@@ -111,6 +78,7 @@ export function useSiteCheck() {
   const slowCount = results.filter((r) => r.status === "slow").length;
 
   return {
+    customServices,
     checked,
     toggle,
     toggleGroup,

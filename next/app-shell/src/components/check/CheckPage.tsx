@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { enableOnlyTargets, GROUP_ORDER, isUniversal, targetForDomain } from "../bypass/presetCatalog";
+import { targetForDomain } from "../bypass/presetCatalog";
 import type { PageId } from "../shell/pages";
 import { Notice } from "../ui/Notice";
 import { PageHead } from "../ui/PageHead";
@@ -24,22 +24,13 @@ export function CheckPage({ onNavigate }: { onNavigate: (page: PageId) => void }
 
   const fixTargets = useMemo(() => {
     const targets = model.blocked
-      .map((result) => targetForDomain(result.domain))
+      .map(({ domain }) => model.customServices.find((s) => s.domains.includes(domain))?.name ?? targetForDomain(domain))
       .filter((target): target is string => Boolean(target));
     return [...new Set(targets)];
-  }, [model.blocked]);
+  }, [model.blocked, model.customServices]);
 
   const enableProfiles = () => {
-    const allTargets = GROUP_ORDER.filter((target) => !isUniversal(target));
-    enableOnlyTargets(fixTargets, [...allTargets]);
-    try {
-      localStorage.setItem("pp.mode", "auto");
-      localStorage.setItem("pp.force_full_tune", "1");
-      localStorage.setItem("pp.restart_needed", "1");
-    } catch {
-      // ignore
-    }
-    window.dispatchEvent(new Event("pp:force-full-tune"));
+    window.dispatchEvent(new CustomEvent("pp:select-blocked", { detail: fixTargets }));
     onNavigate("bypass");
   };
 

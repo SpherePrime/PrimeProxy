@@ -35,6 +35,9 @@ use primecore_ws::runner_nfqws2::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+mod strategy;
+
+use self::strategy::{CustomSite, Strategy};
 use crate::App;
 
 const ENGINE_NAME: &str = if cfg!(windows) { "winws2" } else { "nfqws2" };
@@ -744,8 +747,13 @@ pub fn dry_run_tail(output: &str, max_lines: usize) -> String {
 
 /// Запущенный обход: имена пресетов, очередь, pid и pid-файл демона
 /// (процесс принадлежит `privd`, поэтому хранится не `Child`, а pid).
+#[derive(Clone)]
 struct Running {
     names: Vec<String>,
+    system_wide: bool,
+    custom_sites: Vec<CustomSite>,
+    hostlist_mode: String,
+    game_filter: bool,
     qnum: u32,
     pid: Option<u32>,
     pidfile: String,
@@ -927,13 +935,7 @@ pub async fn presets(State(state): State<WsState>) -> Result<Json<Value>, (Statu
     if entries.is_empty() {
         return Err(ws_error(StatusCode::INTERNAL_SERVER_ERROR, format!("Нет доступных профилей в {dir}. Проверьте файлы приложения.")));
     }
-    let presets = entries
-        .into_iter()
-        .map(|(name, description, targets)| {
-            json!({ "name": name, "description": description, "targets": targets })
-        })
-        .collect::<Vec<_>>();
-    Ok(Json(json!({ "presets": presets })))
+    Ok(Json(json!({ "presets": entries })))
 }
 
 #[derive(Deserialize)]
@@ -977,16 +979,19 @@ pub async fn preset(
 
 /// Тело `POST /api/ws/start`.
 ///
-/// Новый формат — массив пресетов `names` (1..=8), объединяемых через
-/// маркер `--new`; старый одиночный `name` тоже принимается.
+/// `names` — обычные пресеты или одна общесистемная стратегия.
+/// Для запуска только своих сайтов передаётся `names: []`.
 #[derive(Deserialize)]
 pub struct StartRequest {
     /// Имя пресета (имя файла без `.txt`) — старый одиночный формат.
     #[serde(default)]
     pub name: Option<String>,
-    /// Имена пресетов — новый формат (1..=8).
     #[serde(default)]
     pub names: Option<Vec<String>>,
+    #[serde(default)]
+    pub system_wide: bool,
+    #[serde(default)]
+    pub custom_sites: Vec<CustomSite>,
     /// Номер очереди netfilter.
     #[serde(default = "default_qnum")]
     pub qnum: u32,
@@ -1006,11 +1011,24 @@ fn default_hostlist_mode() -> String {
     "none".to_string()
 }
 
-/// Имена пресетов из запроса: `names` (если задан и непуст), иначе старый
-/// одиночный `name`. От 1 до [`MAX_NAMES`], без пустых имён.
 fn resolve_names(request: &StartRequest) -> Result<Vec<String>, (StatusCode, Json<Value>)> {
+    if (request.system_wide || !request.custom_sites.is_empty()) && request.name.is_some() {
+        return Err(ws_error(
+            StatusCode::BAD_REQUEST,
+            "Для стратегий используйте names вместо name".to_string(),
+        ));
+    }
+    if request.system_wide
+        && (!request.custom_sites.is_empty()
+            || !request.names.as_ref().is_some_and(|names| names.len() == 1))
+    {
+        return Err(ws_error(
+            StatusCode::BAD_REQUEST,
+            "Для всей системы выберите одну стратегию без отдельных сайтов".to_string(),
+        ));
+    }
     let names = match (&request.names, &request.name) {
-        (Some(names), _) if !names.is_empty() => names.clone(),
+        (Some(names), _) if !names.is_empty() || !request.custom_sites.is_empty() => names.clone(),
         (Some(_), _) => {
             return Err(ws_error(
                 StatusCode::BAD_REQUEST,
@@ -1032,13 +1050,11 @@ fn resolve_names(request: &StartRequest) -> Result<Vec<String>, (StatusCode, Jso
             "имя пресета пустое".to_string(),
         ));
     }
-    if names.len() > MAX_NAMES {
+    let count = names.len() + request.custom_sites.len();
+    if count > MAX_NAMES {
         return Err(ws_error(
             StatusCode::BAD_REQUEST,
-            format!(
-                "пресетов должно быть от 1 до {MAX_NAMES}, а не {}",
-                names.len()
-            ),
+            format!("Пресетов и правил для сайтов должно быть не больше {MAX_NAMES}, а не {count}"),
         ));
     }
     Ok(names)
@@ -1280,7 +1296,7 @@ pub async fn start(
         body.map_err(|rejection| ws_error(StatusCode::BAD_REQUEST, rejection.to_string()))?;
     // Применение правил и spawn — блокирующие вызовы: из async выносим в
     // отдельный поток, как предписывает tokio.
-    let answer = tokio::task::spawn_blocking(move || start_sync(&state, &request))
+    let answer = tokio::task::spawn_blocking(move || start_sync(&state, request))
         .await
         .map_err(|error| {
             (
@@ -1293,7 +1309,7 @@ pub async fn start(
 
 /// Синхронная начинка старта: вся работа под мьютексом контроллера, чтобы
 /// два параллельных старта не породили два демона.
-fn start_sync(state: &WsState, request: &StartRequest) -> Result<Value, (StatusCode, Json<Value>)> {
+fn start_sync(state: &WsState, mut request: StartRequest) -> Result<Value, (StatusCode, Json<Value>)> {
     let mode = hostlist_mode(&request.hostlist_mode).ok_or_else(|| {
         ws_error(
             StatusCode::BAD_REQUEST,
@@ -1303,7 +1319,20 @@ fn start_sync(state: &WsState, request: &StartRequest) -> Result<Value, (StatusC
             ),
         )
     })?;
-    let names = resolve_names(request)?;
+    let names = resolve_names(&request)?;
+    let mut prepared = Vec::new();
+    let load_strategy = |name: &str| {
+        Strategy::load(&state.inner.resources_dir, name)
+            .map_err(|error| ws_error(StatusCode::BAD_REQUEST, error))
+    };
+    if request.system_wide {
+        prepared.push(load_strategy(&names[0])?.render(0, None));
+    }
+    for (index, site) in request.custom_sites.iter_mut().enumerate() {
+        site.normalize()
+            .map_err(|error| ws_error(StatusCode::BAD_REQUEST, error))?;
+        prepared.push(load_strategy(&site.name)?.render(index, Some(site)));
+    }
 
     state
         .inner
@@ -1332,8 +1361,12 @@ fn start_sync(state: &WsState, request: &StartRequest) -> Result<Value, (StatusC
         hostlist_auto_debug: auto_debug.as_deref(),
         autohostlist_extra_params: Vec::new(),
     };
-    let mut prepared = Vec::with_capacity(names.len());
-    for name in &names {
+    let regular_names = if request.system_wide {
+        &[][..]
+    } else {
+        names.as_slice()
+    };
+    for name in regular_names {
         let path = preset_path(&state.inner.resources_dir, name)
             .map_err(|error| ws_error(StatusCode::BAD_REQUEST, error))?;
         let text = std::fs::read_to_string(&path)
@@ -1371,7 +1404,7 @@ fn start_sync(state: &WsState, request: &StartRequest) -> Result<Value, (StatusC
         request.qnum,
         request.game_filter.unwrap_or(false),
     )
-        .map_err(|error| ws_error(StatusCode::BAD_REQUEST, format!("план запуска: {error}")))?;
+    .map_err(|error| ws_error(StatusCode::BAD_REQUEST, format!("план запуска: {error}")))?;
     plan.args = dedupe_repeated_args(&plan.args);
 
     // Мьютекс держим до конца: проверка «уже запущено», dry-run и spawn —
@@ -1443,7 +1476,7 @@ fn start_sync(state: &WsState, request: &StartRequest) -> Result<Value, (StatusC
         }
     };
     let pid = process.pid();
-    let preset_label = names.join(" + ");
+    let preset_label = preset_label(&names, &request.custom_sites);
     state
         .logs()
         .lock()
@@ -1454,11 +1487,23 @@ fn start_sync(state: &WsState, request: &StartRequest) -> Result<Value, (StatusC
         ));
     *controller = Some(Running {
         names: names.clone(),
+        system_wide: request.system_wide,
+        custom_sites: request.custom_sites,
+        hostlist_mode: request.hostlist_mode.trim().to_ascii_lowercase(),
+        game_filter: request.game_filter.unwrap_or(false),
         qnum: request.qnum,
         pid: Some(pid),
         pidfile: plan.pidfile,
     });
     Ok(json!({ "ok": true, "pid": pid, "names": names }))
+}
+
+fn preset_label(names: &[String], sites: &[CustomSite]) -> String {
+    let mut labels = names.to_vec();
+    if !sites.is_empty() {
+        labels.push(format!("Мои сайты: {}", sites.len()));
+    }
+    labels.join(" + ")
 }
 
 /// Остановка обхода: `POST /api/ws/stop` → `200 {"ok":true}`.
@@ -1494,7 +1539,7 @@ fn stop_sync(state: &WsState) -> Result<Value, (StatusCode, Json<Value>)> {
     if let Some(running) = controller.as_ref() {
         if let Some(pid) = running.pid {
             let result = state.inner.executor.kill(pid);
-            let label = running.names.join(" + ");
+            let label = preset_label(&running.names, &running.custom_sites);
             log.lock().expect("журнал не отравлен").push(match &result {
                 // На Windows pid-файла нет (движок запускается напрямую),
                 // поэтому строку не дополняем пустым «pidfile».
@@ -1540,11 +1585,9 @@ pub async fn status(State(state): State<WsState>) -> Json<Value> {
             .controller
             .lock()
             .expect("контроллер не отравлен");
-        controller
-            .as_ref()
-            .map(|running| (running.names.clone(), running.pid, running.qnum))
+        controller.clone()
     };
-    let pid = record.as_ref().and_then(|(_, pid, _)| *pid);
+    let pid = record.as_ref().and_then(|running| running.pid);
     // Запись есть, но процесс мог умереть: живость подтверждает демон
     // `privd` (op status). Ошибка опроса трактуется как «не жив».
     let alive = match pid {
@@ -1558,14 +1601,18 @@ pub async fn status(State(state): State<WsState>) -> Json<Value> {
         }
         None => false,
     };
-    let running = record.is_some() && alive;
+    let running = record.as_ref().filter(|_| alive);
     let root = is_root();
     let mut answer = json!({
-        "running": running,
-        "pid": pid.filter(|_| running),
-        "preset": running.then(|| record.as_ref().expect("запись есть").0.join(" + ")),
-        "names": running.then(|| record.as_ref().expect("запись есть").0.clone()),
-        "qnum": running.then(|| record.as_ref().expect("запись есть").2),
+        "running": running.is_some(),
+        "pid": running.and_then(|r| r.pid),
+        "preset": running.map(|r| preset_label(&r.names, &r.custom_sites)),
+        "names": running.map(|r| &r.names),
+        "system_wide": running.is_some_and(|r| r.system_wide),
+        "custom_sites": running.map(|r| r.custom_sites.as_slice()).unwrap_or_default(),
+        "hostlist_mode": running.map_or("none", |r| r.hostlist_mode.as_str()),
+        "game_filter": running.is_some_and(|r| r.game_filter),
+        "qnum": running.map(|r| r.qnum),
         "root": root.as_ref().ok(),
         // Интерфейсу нужна платформа: на Windows нет ни polkit, ни qnum —
         // движок winws2 фильтрует сам через WinDivert.
@@ -1791,24 +1838,39 @@ fn preset_error(name: &str, error: std::io::Error) -> String {
     format!("пресет {name} не читается: {error}")
 }
 
-/// Каталог пресетов: тройки (имя без `.txt`, описание из шапки, цели).
-#[must_use]
-pub fn list_presets(dir: &str) -> Vec<(String, String, Vec<String>)> {
+#[derive(serde::Serialize)]
+struct PresetInfo {
+    name: String,
+    description: String,
+    targets: Vec<String>,
+    strategy: bool,
+}
+
+fn list_presets(dir: &str) -> Vec<PresetInfo> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
-    let mut presets: Vec<(String, String, Vec<String>)> = entries
+    let mut presets: Vec<_> = entries
         .filter_map(|entry| entry.ok())
         .map(|entry| entry.path())
         .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("txt"))
         .filter_map(|path| {
             let name = path.file_stem()?.to_string_lossy().into_owned();
             let text = std::fs::read_to_string(&path).ok()?;
-            let targets = preset_targets(&text);
-            Some((name, preset_description(&text), targets))
+            let strategy = Strategy::from_preset(&name, &text);
+            let description = strategy.as_ref().map_or_else(
+                || preset_description(&text),
+                |strategy| strategy.description.to_string(),
+            );
+            Some(PresetInfo {
+                name,
+                description,
+                targets: preset_targets(&text),
+                strategy: strategy.is_some(),
+            })
         })
         .collect();
-    presets.sort_by(|a, b| a.0.cmp(&b.0));
+    presets.sort_by(|a, b| a.name.cmp(&b.name));
     presets
 }
 
@@ -2246,7 +2308,11 @@ fn build_engine_plan(
             pidfile: String::new(),
         });
     }
-    nfqws2_launch_plan(&exe, resources_dir, merged_text, qnum, FWMARK)
+    let mut plan = nfqws2_launch_plan(&exe, resources_dir, merged_text, qnum, FWMARK)?;
+    if game_filter {
+        plan.args = apply_game_filter_to_args(&plan.args);
+    }
+    Ok(plan)
 }
 
 /// Запись файла без окна «пустого файла».
@@ -2807,6 +2873,155 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(answer["ok"], true);
         assert_eq!(*executor.delete_calls.lock().unwrap(), 2);
+    }
+
+    fn launched_config(executor: &FakeExecutor) -> String {
+        let calls = executor.daemon_calls.lock().unwrap();
+        assert_eq!(*calls, *executor.dry_runs.lock().unwrap());
+        assert_eq!(calls.len(), 1);
+        match calls[0].as_slice() {
+            [arg] => std::fs::read_to_string(arg.strip_prefix('@').unwrap()).unwrap(),
+            args => args.join("\n"),
+        }
+    }
+
+    #[tokio::test]
+    async fn strategies_launch_only_web_actions_on_system_and_restore_selection() {
+        let resources = repo_resources();
+        let (_, catalog) = get(
+            crate::router(app_with(&FakeExecutor::new(), &resources)),
+            "/api/ws/presets",
+        )
+        .await;
+        let mut variants = std::collections::HashSet::new();
+        for entry in catalog["presets"].as_array().unwrap() {
+            let name = &entry["name"];
+            if !entry["strategy"].as_bool().unwrap() {
+                continue;
+            }
+            assert_ne!(name, "ALL TCP & UDP v2");
+            assert!(!entry["description"].as_str().unwrap().is_empty());
+            let executor = FakeExecutor::new();
+            let router = crate::router(app_with(&executor, &resources));
+            let request = json!({"names": [name], "system_wide": true, "game_filter": true});
+            let (code, body) = post_json(router.clone(), "/api/ws/start", &request.to_string()).await;
+            assert_eq!(code, StatusCode::OK, "{body}");
+            let text = launched_config(&executor);
+            for forbidden in ["--hostlist", "--ipset", "--wf-raw", "--lua-desync=pass", "--payload=all", "--filter-l7=stun"] {
+                assert!(!text.contains(forbidden), "{name}: {text}");
+            }
+            if cfg!(windows) {
+                assert!(text.contains("--wf-tcp-out=80,443\n"));
+                assert!(text.contains("--wf-udp-out=443\n"));
+            } else {
+                assert!(!text.contains("--wf-"));
+            }
+            let blocks = text.split("\n--new\n").collect::<Vec<_>>();
+            assert_eq!(blocks.len(), 3, "{text}");
+            for (index, (protocol, ports, payload)) in [
+                ("http", "tcp=80", "http_req"),
+                ("tls", "tcp=443", "tls_client_hello"),
+                ("quic", "udp=443", "quic_initial"),
+            ].iter().enumerate() {
+                let block = blocks[index];
+                assert!(block.contains(&format!("--filter-{ports}\n")));
+                assert!(block.contains(&format!("--filter-l7={protocol}\n")));
+                assert!(block.contains(&format!("--payload={payload}\n")));
+                assert!(block.contains("--out-range="));
+                assert!(block.contains("--lua-desync="));
+            }
+            assert!(variants.insert(text), "повтор стратегии {name}");
+            let (_, status) = get(router, "/api/ws/status").await;
+            assert_eq!(status["names"], json!([name]));
+            assert_eq!(status["system_wide"], true);
+            assert_eq!(status["game_filter"], true);
+            assert_eq!(status["custom_sites"], json!([]));
+        }
+        assert_eq!(variants.len(), 10);
+    }
+
+    #[tokio::test]
+    async fn custom_strategies_precede_regular_and_keep_domains_on_every_block() {
+        for regular in [json!([]), json!(["general ALT"])] {
+            let executor = FakeExecutor::new();
+            let router = crate::router(app_with(&executor, &repo_resources()));
+            let sites = json!([
+                {"name":"general ALT", "domains":[" Example.COM. ","EXAMPLE.com","steam.example"]},
+                {"name":"general ALT", "domains":["test.example"]},
+                {"name":"slow split", "domains":["xn--e1afmkfd.xn--p1ai"]}
+            ]);
+            let request = json!({
+                "names": regular, "custom_sites": sites, "game_filter": true,
+                "hostlist_mode":"autohostlist", "qnum": 312
+            });
+            let (code, body) = post_json(router.clone(), "/api/ws/start", &request.to_string()).await;
+            assert_eq!(code, StatusCode::OK, "{body}");
+            assert_eq!(body["names"], regular);
+            let text = launched_config(&executor);
+            let blocks = text.split("\n--new\n").collect::<Vec<_>>();
+            let mut names = std::collections::HashSet::new();
+            for (index, domains) in ["example.com,steam.example", "test.example", "xn--e1afmkfd.xn--p1ai"].iter().enumerate() {
+                for block in &blocks[index * 3..index * 3 + 3] {
+                    let name = block.lines().find(|line| line.starts_with("--name=")).unwrap();
+                    assert!(names.insert(name.to_lowercase()));
+                    assert!(block.contains(&format!("--hostlist-domains={domains}\n")));
+                    assert_eq!(block.matches("--hostlist").count(), 1);
+                    assert!(!block.contains("--ipset"));
+                    assert!(block.contains("--lua-desync="));
+                }
+            }
+            assert!(blocks[0].contains("fake:blob=fake_default_http"));
+            assert!(!blocks[0].contains("fake:blob=tls_google"));
+            assert!(blocks[1].contains("fake:blob=tls_google"));
+            assert!(blocks[2].contains("fake:blob=quic_google"));
+            assert!(blocks[6].contains("slowsplit:pos=method+2"));
+            assert!(blocks[7].contains("slowsplit:pos=1,midsld"));
+            if regular == json!([]) {
+                assert_eq!(blocks.len(), 9);
+                assert!(!text.contains("lists/"));
+            } else {
+                assert!(blocks[9].contains("--hostlist=lists/zapret-moe.txt"));
+            }
+            let (_, status) = get(router.clone(), "/api/ws/status").await;
+            let mut expected = sites.clone();
+            expected[0]["domains"] = json!(["example.com", "steam.example"]);
+            assert_eq!(status["custom_sites"], expected);
+            assert_eq!(status["names"], regular);
+            assert_eq!(status["system_wide"], false);
+            assert_eq!(status["hostlist_mode"], "autohostlist");
+            assert_eq!(status["game_filter"], true);
+            assert_eq!(status["qnum"], 312);
+            post_json(router.clone(), "/api/ws/stop", "").await;
+            let (_, stopped) = get(router, "/api/ws/status").await;
+            assert_eq!(stopped["custom_sites"], json!([]));
+            assert_eq!(stopped["game_filter"], false);
+        }
+    }
+
+    #[tokio::test]
+    async fn invalid_strategy_or_scope_never_reaches_dry_run() {
+        let executor = FakeExecutor::new();
+        let router = crate::router(app_with(&executor, &repo_resources()));
+        let mut requests = vec![
+            json!({"system_wide":true,"names":[]}),
+            json!({"system_wide":true,"name":"general ALT"}),
+            json!({"system_wide":true,"names":["general ALT","general ALT2"]}),
+            json!({"system_wide":true,"names":["ALL TCP & UDP v2"]}),
+            json!({"system_wide":true,"names":["general ALT"],"custom_sites":[{"name":"slow split","domains":["example.org"]}]}),
+            json!({"names":[],"custom_sites":[{"name":"Preset.X1","domains":["example.org"]}]}),
+            json!({"names":[],"custom_sites":[{"name":"general ALT","domains":[]}]}),
+            json!({"names":[],"custom_sites":[{"name":"general ALT","domains":vec!["example.com"; 65]}]}),
+        ];
+        for bad in ["", "com", "-x.org", "a-.com", "a..b", "*.org", "https://a.org", "127.0.0.1",
+                    "x.org:80", "a.org,b.org", "a.org\n--new", "пример.рф", "x.org/path", &format!("{}.org", "x".repeat(64))] {
+            requests.push(json!({"names":["Preset.X1"],"custom_sites":[{"name":"general ALT","domains":["ok.org",bad]}]}));
+        }
+        for request in requests {
+            let (code, body) = post_json(router.clone(), "/api/ws/start", &request.to_string()).await;
+            assert_eq!(code, StatusCode::BAD_REQUEST, "{request}: {body}");
+        }
+        assert!(executor.dry_runs.lock().unwrap().is_empty());
+        assert!(executor.daemon_calls.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -3408,6 +3623,8 @@ mod tests {
             qnum: 300,
             hostlist_mode: "none".to_string(),
             game_filter: None,
+            system_wide: false,
+            custom_sites: Vec::new(),
         };
         assert_eq!(resolve_names(&legacy).unwrap(), vec!["Solo"]);
 
@@ -3417,6 +3634,8 @@ mod tests {
             qnum: 300,
             hostlist_mode: "none".to_string(),
             game_filter: None,
+            system_wide: false,
+            custom_sites: Vec::new(),
         };
         assert_eq!(resolve_names(&multiple).unwrap(), vec!["A", "B"]);
 
@@ -3427,6 +3646,8 @@ mod tests {
             qnum: 300,
             hostlist_mode: "none".to_string(),
             game_filter: None,
+            system_wide: false,
+            custom_sites: Vec::new(),
         };
         assert_eq!(resolve_names(&both).unwrap(), vec!["A"]);
 
@@ -3436,6 +3657,8 @@ mod tests {
             qnum: 300,
             hostlist_mode: "none".to_string(),
             game_filter: None,
+            system_wide: false,
+            custom_sites: Vec::new(),
         };
         assert!(resolve_names(&empty).is_err());
 
@@ -3447,6 +3670,8 @@ mod tests {
             qnum: 300,
             hostlist_mode: "none".to_string(),
             game_filter: None,
+            system_wide: false,
+            custom_sites: Vec::new(),
         };
         assert_eq!(resolve_names(&nine).unwrap().len(), 9);
 
@@ -3457,6 +3682,8 @@ mod tests {
             qnum: 300,
             hostlist_mode: "none".to_string(),
             game_filter: None,
+            system_wide: false,
+            custom_sites: Vec::new(),
         };
         assert!(resolve_names(&too_many).is_err());
     }
@@ -3862,7 +4089,7 @@ mod tests {
         assert!(!presets.is_empty(), "пресеты читаются из репозитория");
         let all_targets: Vec<String> = presets
             .iter()
-            .flat_map(|(_, _, targets)| targets.clone())
+            .flat_map(|preset| preset.targets.clone())
             .collect();
         assert!(
             all_targets.iter().any(|t| t == "Discord"),

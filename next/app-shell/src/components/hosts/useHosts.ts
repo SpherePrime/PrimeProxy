@@ -4,6 +4,12 @@ import { HostsPermissionError, updateHosts, fetchHostsFile, HostsApplyResponse, 
 import { resolveHostsRows } from "../bypass/targetDns";
 import { CATEGORIES, countIn, Service, SERVICES } from "../../data/hostsServices";
 
+class HostsDnsError extends Error {
+  constructor(readonly domains: string[]) {
+    super(`Нет IP-адресов: ${domains.join(", ")}`);
+  }
+}
+
 const catalog = new Set(SERVICES.flatMap((service) => service.domains));
 function selectedDomains(file: HostsFileResponse | null) {
   return new Set((file?.managed_rows ?? []).map(([name]) => name.toLowerCase()).filter((name) => catalog.has(name)));
@@ -15,24 +21,33 @@ export function useHosts() {
   const [loaded, setLoaded] = useState(false);
   const [search, setSearch] = useState("");
   const [confirmOpen, setConfirmOpen] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [phase, setPhase] = useState<"dns" | "write" | null>(null);
+  const busy = phase !== null;
+  const [unresolved, setUnresolved] = useState<Set<string>>(new Set());
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [applied, setApplied] = useState<HostsApplyResponse | null>(null);
 
-  const load = useCallback(async () => {
-    setLoaded(false);
+  const clearFeedback = useCallback(() => {
     setConfirmOpen(false);
+    setUnresolved(new Set());
+    setNotice(null);
+  }, []);
+
+  const load = useCallback(async () => {
+    clearFeedback();
+    setLoaded(false);
+    setFile(null);
+    setError(null);
     try {
       const data = await fetchHostsFile();
       setFile(data);
       setDesired(selectedDomains(data));
       setLoaded(!data.error && data.content !== null);
-      setError(null);
     } catch (e) {
       setError(String(e instanceof Error ? e.message : e));
     }
-  }, []);
+  }, [clearFeedback]);
 
   useEffect(() => {
     void load();
@@ -79,61 +94,52 @@ export function useHosts() {
       }
       return next;
     });
-    setNotice(null);
-    setConfirmOpen(false);
+    clearFeedback();
   };
 
   const fillAll = () => {
     setDesired(new Set(catalog));
-    setNotice(null);
-    setConfirmOpen(false);
+    clearFeedback();
   };
 
   const clearAll = () => {
     setDesired(new Set());
-    setNotice(null);
-    setConfirmOpen(false);
-  };
-
-  const reset = () => {
-    void load();
-    setConfirmOpen(false);
+    clearFeedback();
   };
 
   const apply = async () => {
     if (!loaded || busy || !dirty) return;
-    setBusy(true);
+    const requested = [...added, ...repairs];
+    clearFeedback();
     setError(null);
-    setNotice(null);
+    setPhase(requested.length ? "dns" : "write");
     try {
       const result = await updateHosts(async () => {
-        const requested = [...added, ...repairs];
         const rows = await resolveHostsRows(requested);
-        const missing = requested.filter((name) => !rows.has(name));
-        if (missing.length) {
-          throw new Error(`Не удалось получить IP для ${missing.slice(0, 3).join(", ")}. Изменения не записаны.`);
-        }
+        const missing = requested.filter((name) => !rows.get(name));
+        if (missing.length) throw new HostsDnsError(missing);
+        setPhase("write");
         for (const name of removed) rows.set(name, null);
         return rows;
       });
       setApplied(result);
-      setConfirmOpen(false);
-      setNotice(result ? "Изменения записаны в hosts." : "Изменения уже применены.");
       await load();
+      setNotice(result ? "Изменения записаны в hosts." : "Изменения уже применены.");
     } catch (e) {
-      setConfirmOpen(false);
-      if (e instanceof HostsPermissionError) {
+      if (e instanceof HostsDnsError) {
+        setUnresolved(new Set(e.domains));
+      } else if (e instanceof HostsPermissionError) {
         try {
           if (await requestAdmin()) setError(e.message);
           else setNotice("После перезапуска повторите запись в hosts.");
         } catch (error) {
-          setError((error as Error).message);
+          setError(String(error instanceof Error ? error.message : error));
         }
       } else {
         setError(String(e instanceof Error ? e.message : e));
       }
     } finally {
-      setBusy(false);
+      setPhase(null);
     }
   };
 
@@ -147,6 +153,8 @@ export function useHosts() {
     confirmOpen,
     setConfirmOpen,
     busy,
+    phase,
+    unresolved,
     error,
     notice,
     applied,
@@ -161,7 +169,6 @@ export function useHosts() {
     toggleService,
     fillAll,
     clearAll,
-    reset,
     reload: load,
     apply,
   };

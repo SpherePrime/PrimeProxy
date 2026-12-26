@@ -27,7 +27,6 @@ interface ProfileTileProps {
   onFailover: (target: string) => void;
   onBenchmarkTop5?: (target: string) => void;
   benchmarking?: boolean;
-  onEditCustom?: () => void;
   dnsState?: TargetDnsState;
   onSelectDns?: (target: string, providerId: DnsProviderId) => void;
   onTestDns?: (target: string) => void;
@@ -49,7 +48,6 @@ export function ProfileTile({
   onFailover,
   onBenchmarkTop5,
   benchmarking = false,
-  onEditCustom,
   dnsState,
   onSelectDns,
   onTestDns,
@@ -144,17 +142,6 @@ export function ProfileTile({
             </span>
           </span>
         </button>
-
-        {onEditCustom && (
-          <button
-            type="button"
-            className="btn btn--ghost btn--xs"
-            onClick={onEditCustom}
-            title="Редактировать домены своего сервиса"
-          >
-            изм.
-          </button>
-        )}
 
         <button
           type="button"

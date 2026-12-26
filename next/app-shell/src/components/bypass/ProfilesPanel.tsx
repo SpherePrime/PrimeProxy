@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   IconBolt,
+  IconCheck,
   IconClose,
   IconDownload,
   IconGamepad,
@@ -8,7 +9,7 @@ import {
   IconShieldCheck,
   IconUpload,
 } from "../Icons";
-import { ServiceBadge } from "../ServiceBadge";
+import { Dropdown } from "../ui/Dropdown";
 import { EmptyState } from "../ui/EmptyState";
 import { Notice } from "../ui/Notice";
 import { Panel } from "../ui/Panel";
@@ -35,15 +36,12 @@ function formatCountdown(seconds: number): string {
 
 function AutoSmartCard({
   model,
-  onAddCustom,
   onOpenExclusions,
 }: {
   model: BypassModel;
-  onAddCustom: () => void;
   onOpenExclusions: () => void;
 }) {
   const checkLocked = model.busy || model.autoRunning || model.offline;
-  const blockedTargets = model.specificGroups.filter((g) => isEnabled(g.target, model.enabledMap));
   const hasExclusions = model.excludedTargets.length > 0 || model.excludedApps.length > 0;
 
   return (
@@ -55,55 +53,6 @@ function AutoSmartCard({
         <div className="auto-smart__body">
           <div className="auto-smart__head">
             <h3 className="auto-smart__title">Проверка доступности</h3>
-            <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
-              <button
-                type="button"
-                className="btn btn--outline btn--xs"
-                onClick={onAddCustom}
-                title="Добавить свой сайт или сервис в автопроверку и обход"
-              >
-                <IconPlus size={12} />
-                <span>Добавить свой сайт</span>
-              </button>
-              <button
-                type="button"
-                className="btn btn--ghost btn--xs"
-                onClick={exportCustomServicesJson}
-                title="Экспортировать свои сайты и домены в JSON файл"
-              >
-                <IconDownload size={12} />
-                <span>Экспорт</span>
-              </button>
-              <label
-                className="btn btn--ghost btn--xs"
-                title="Импортировать сайты и домены из JSON файла"
-                style={{ cursor: "pointer", display: "inline-flex", alignItems: "center", gap: "4px", margin: 0 }}
-              >
-                <IconUpload size={12} />
-                <span>Импорт</span>
-                <input
-                  type="file"
-                  accept=".json,application/json"
-                  style={{ display: "none" }}
-                  onChange={(e) => {
-                    const file = e.target.files?.[0];
-                    if (file) {
-                      const reader = new FileReader();
-                      reader.onload = () => {
-                        const res = importCustomServicesJson(String(reader.result || ""));
-                        if (res.ok) {
-                          model.reloadCustomServices();
-                        } else {
-                          alert(`Ошибка импорта: ${res.error || "неизвестная ошибка"}`);
-                        }
-                      };
-                      reader.readAsText(file);
-                      e.target.value = "";
-                    }
-                  }}
-                />
-              </label>
-            </div>
           </div>
           <p className="auto-smart__desc">
             Каждые {model.checkIntervalMinutes} мин. проверяем сайты. Для недоступных подбираем профиль и DNS, остальные открываются напрямую.
@@ -216,23 +165,6 @@ function AutoSmartCard({
             )}
           </div>
 
-          {blockedTargets.length > 0 && (
-            <div style={{ marginTop: 12, display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
-              <span style={{ fontSize: 11.5, color: "var(--text-mute)", marginRight: 4 }}>
-                Выбранные сервисы:
-              </span>
-              {blockedTargets.map((group) => {
-                const activeItem = model.getTop5(group.target, group.presets).find((item) => item.isDefault);
-                return (
-                  <span key={group.target} className="chip chip--sm" title={`Лучший профиль: ${activeItem?.name || "Авто"}`}>
-                    <ServiceBadge name={group.target} size={20} />
-                    {group.target} {activeItem?.measured ? `· ${activeItem.latencyMs} мс` : ""}
-                  </span>
-                );
-              })}
-            </div>
-          )}
-
           <div className="auto-smart__actions">
             <button
               type="button"
@@ -261,15 +193,7 @@ function AutoSmartCard({
   );
 }
 
-function ProfileGrid({
-  model,
-  onAddCustom,
-  onEditCustom,
-}: {
-  model: BypassModel;
-  onAddCustom: () => void;
-  onEditCustom: (service: CustomService) => void;
-}) {
+function ProfileGrid({ model }: { model: BypassModel }) {
   const locked = model.running || model.busy || model.autoRunning || !model.status;
   const actionsLocked = model.busy || model.autoRunning || !model.status;
   const categories = categorizeProfiles(model.visibleProfiles);
@@ -284,53 +208,6 @@ function ProfileGrid({
         />
 
         <div className="profiles-toolbar__actions">
-          <button
-            type="button"
-            className="btn btn--outline btn--sm"
-            onClick={onAddCustom}
-            title="Добавить сайт с указанием собственных доменов"
-          >
-            <IconPlus size={14} />
-            <span>Добавить свой сайт</span>
-          </button>
-          <button
-            type="button"
-            className="btn btn--ghost btn--sm"
-            onClick={exportCustomServicesJson}
-            title="Экспортировать свои сайты в JSON файл"
-          >
-            <IconDownload size={14} />
-            <span>Экспорт</span>
-          </button>
-          <label
-            className="btn btn--ghost btn--sm"
-            title="Импортировать сайты из JSON файла"
-            style={{ cursor: "pointer", display: "inline-flex", alignItems: "center", gap: "4px", margin: 0 }}
-          >
-            <IconUpload size={14} />
-            <span>Импорт</span>
-            <input
-              type="file"
-              accept=".json,application/json"
-              style={{ display: "none" }}
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (file) {
-                  const reader = new FileReader();
-                  reader.onload = () => {
-                    const res = importCustomServicesJson(String(reader.result || ""));
-                    if (res.ok) {
-                      model.reloadCustomServices();
-                    } else {
-                      alert(`Ошибка импорта: ${res.error || "неизвестная ошибка"}`);
-                    }
-                  };
-                  reader.readAsText(file);
-                  e.target.value = "";
-                }
-              }}
-            />
-          </label>
           <button
             type="button"
             className="btn btn--outline btn--sm"
@@ -356,7 +233,9 @@ function ProfileGrid({
         </div>
       </div>
 
-      {categories.length === 0 && <EmptyState title="Ничего не найдено">Измените запрос или очистите поиск.</EmptyState>}
+      {categories.length === 0 && !model.customServices.some((s) => matchesSite(s, model.search)) && (
+        <EmptyState title="Ничего не найдено">Измените запрос или очистите поиск.</EmptyState>
+      )}
       {categories.map((category) => (
         <section key={category.title} className="category">
           <h4 className="category__title">
@@ -365,9 +244,6 @@ function ProfileGrid({
           </h4>
           <div className="grid grid--tiles">
             {category.groups.map((group) => {
-              const customMatch = model.customServices?.find(
-                (c) => c.name.toLowerCase() === group.target.toLowerCase(),
-              );
               return (
                 <ProfileTile
                   key={group.target}
@@ -383,7 +259,6 @@ function ProfileGrid({
                   onFailover={model.triggerFailover}
                   onBenchmarkTop5={model.benchmarkTop5}
                   benchmarking={model.benchmarkingTarget === group.target}
-                  onEditCustom={customMatch ? () => onEditCustom(customMatch) : undefined}
                   dnsState={model.dnsMap[group.target]}
                   onSelectDns={model.selectDns}
                   onTestDns={model.testDns}
@@ -397,6 +272,112 @@ function ProfileGrid({
         </section>
       ))}
     </div>
+  );
+}
+
+function SystemStrategies({ model }: { model: BypassModel }) {
+  const query = model.search.trim().toLowerCase();
+  const items = model.strategies.filter((s) => `${s.name} ${s.description}`.toLowerCase().includes(query));
+  return (
+    <section className="strategy-picker">
+      <div className="site-toolbar">
+        <h3 className="auto-smart__title">Стратегия для всей системы</h3>
+        <SearchBox value={model.search} onChange={model.setSearch} placeholder="Найти стратегию…" />
+      </div>
+      <p className="site-note">Выберите одну стратегию для всех сайтов и приложений. Она обрабатывает HTTP, HTTPS и QUIC на портах 80 и 443 без списков сайтов. Настройки DNS не меняются.</p>
+      {!model.strategies.length ? (
+        <EmptyState title="Нет совместимых стратегий">Проверьте файлы пресетов и версию ядра.</EmptyState>
+      ) : !items.length ? (
+        <EmptyState title="Ничего не найдено">Измените запрос или очистите поиск.</EmptyState>
+      ) : (
+        <div className="strategy-grid">
+          {items.map(({ name, description }) => (
+            <button type="button" className="strategy-option" key={name}
+              aria-pressed={model.systemStrategy === name} disabled={model.busy || model.running}
+              onClick={() => model.chooseStrategy(name)}>
+              <span className="strategy-mark">{model.systemStrategy === name && <IconCheck size={13} />}</span>
+              <span><strong>{name}</strong>{description && description !== name && <small>{description}</small>}</span>
+            </button>
+          ))}
+        </div>
+      )}
+      {model.running && <p className="site-note">Чтобы сменить стратегию, выключите обход.</p>}
+    </section>
+  );
+}
+
+function matchesSite(site: CustomService, search: string) {
+  return [site.name, ...site.domains].some((value) => value.toLowerCase().includes(search.trim().toLowerCase()));
+}
+
+function MySites({ model, onAdd, onEdit }: {
+  model: BypassModel;
+  onAdd: () => void;
+  onEdit: (site: CustomService) => void;
+}) {
+  const input = useRef<HTMLInputElement>(null);
+  const [message, setMessage] = useState<{ ok: boolean; text: string }>();
+  const auto = model.effectiveMode === "auto";
+  const locked = Boolean(model.siteError) || model.running || model.busy || model.autoRunning;
+  const options = model.strategies.map(({ name }) => ({ label: name, value: name }));
+  const sites = model.customServices.filter((s) => matchesSite(s, model.search));
+  return (
+    <section className="my-sites" aria-label="Мои сайты">
+      <div className="site-toolbar">
+        <h3 className="auto-smart__title">Мои сайты <span className="chip chip--sm">{model.customServices.length}</span></h3>
+        <div className="profiles-toolbar__actions">
+          <button type="button" className="btn btn--ghost btn--xs" onClick={() => input.current?.click()} disabled={locked}>
+            <IconUpload size={13} /> Импорт
+          </button>
+          <input type="file" ref={input} hidden accept=".json,application/json" onChange={async (event) => {
+            const file = event.target.files?.[0];
+            event.target.value = "";
+            if (!file) return;
+            try {
+              const result = importCustomServicesJson(await file.text());
+              setMessage({ ok: result.ok, text: result.ok ? `Добавлено сайтов: ${result.count}` : result.error! });
+              if (result.ok) model.setSearch("");
+            } catch (error) {
+              setMessage({ ok: false, text: `Не удалось прочитать файл: ${(error as Error).message}` });
+            }
+          }} />
+          <button type="button" className="btn btn--ghost btn--xs" onClick={exportCustomServicesJson} disabled={!model.customServices.length && !model.siteError}>
+            <IconDownload size={13} /> Экспорт
+          </button>
+          <button type="button" className="btn btn--outline btn--sm" onClick={() => { setMessage(undefined); model.setSearch(""); onAdd(); }} disabled={locked}>
+            <IconPlus size={14} /> Добавить сайт
+          </button>
+        </div>
+      </div>
+      {model.siteError ? <Notice tone="warn">{model.siteError} Кнопка «Экспорт» сохранит исходный файл.</Notice> : <p className="site-note">{locked ? "Для изменения списка остановите обход или дождитесь окончания проверки."
+        : auto ? "Добавьте ссылку или домен. Автоподбор проверит сайты и подберёт стратегию для недоступных. Выбрать её вручную можно в режиме «Выборочно»."
+        : "Добавьте ссылку или домен. У каждого сайта своя стратегия и переключатель. Изменения применятся при включении обхода."}</p>}
+      {message && <Notice tone={message.ok ? "ok" : "warn"} actions={<button type="button" className="btn btn--ghost btn--xs" onClick={() => setMessage(undefined)}>Закрыть</button>}>{message.text}</Notice>}
+      {sites.map((site) => {
+        const group = model.specificGroups.find((g) => g.target === site.name);
+        const excluded = model.excludedTargets.includes(site.name);
+        const protectedGame = model.excludeGames && isGameTarget(site.name);
+        const active = isEnabled(site.name, model.enabledMap);
+        return (
+          <div className="my-site" key={site.id}>
+            <div className="my-site__details">
+              <strong>{site.name}</strong>
+              {site.name === site.domains.join(", ") ? null : <span>{site.domains.join(", ") || "Добавьте домены для обхода"}</span>}
+            </div>
+            {protectedGame ? <span className="chip chip--sm">Игровой фильтр</span> : !group ? <span className="chip chip--sm">Не настроено</span> : auto ? (
+              <span className="chip chip--sm">{excluded ? "Исключён" : model.warpFallbackTargets.includes(site.name) ? "WARP" : active ? model.chosenFor(group) : "Автоподбор"}</span>
+            ) : (
+              <Dropdown size="sm" label={`Стратегия: ${site.name}`} value={model.chosenFor(group)} options={options}
+                disabled={locked} onChange={(name) => void model.selectPreset(site.name, name)} />
+            )}
+            <button type="button" className="btn btn--ghost btn--xs" disabled={locked} onClick={() => { setMessage(undefined); onEdit(site); }}>Изменить</button>
+            {group && !protectedGame && <Switch on={auto ? !excluded : active} disabled={locked}
+              label={`${auto ? "Проверять" : "Обходить"} ${site.name}`}
+              onToggle={() => auto ? model.toggleExcludedTarget(site.name) : void model.toggleGroup(site.name)} />}
+          </div>
+        );
+      })}
+    </section>
   );
 }
 
@@ -415,10 +396,6 @@ export function ProfilesPanel({ model }: { model: BypassModel }) {
     setModalOpen(true);
   };
 
-  const handleSaved = () => {
-    model.reloadCustomServices?.();
-  };
-
   return (
     <Panel
       title="Профили обхода"
@@ -432,12 +409,13 @@ export function ProfilesPanel({ model }: { model: BypassModel }) {
               { value: "auto", label: "Автоподбор", disabled: model.running || model.autoRunning || model.busy },
               {
                 value: "profiles",
-                label: `Выборочно ${model.enabledTargets.length > 0 ? `(${model.enabledTargets.length})` : ""}`.trim(),
+                label: "Выборочно",
                 disabled: model.running || model.autoRunning || model.busy,
               },
+              { value: "system", label: "Вся система", disabled: model.running || model.autoRunning || model.busy },
             ]}
           />
-          <button
+          {model.effectiveMode !== "system" && <button
             type="button"
             className={`btn-game-filter ${model.excludeGames ? "is-active" : ""}`}
             disabled={model.busy || model.autoRunning}
@@ -454,7 +432,7 @@ export function ProfilesPanel({ model }: { model: BypassModel }) {
             <span className="btn-game-filter__badge">
               {model.excludeGames ? "ВКЛ" : "ВЫКЛ"}
             </span>
-          </button>
+          </button>}
         </div>
       }
     >
@@ -464,29 +442,26 @@ export function ProfilesPanel({ model }: { model: BypassModel }) {
         </div>
       )}
 
+      {model.effectiveMode !== "system" && (
+        <MySites model={model} onAdd={handleOpenAdd} onEdit={handleOpenEdit} />
+      )}
       {model.effectiveMode === "auto" ? (
-        <AutoSmartCard
-          model={model}
-          onAddCustom={handleOpenAdd}
-          onOpenExclusions={() => setExclusionModalOpen(true)}
-        />
+        <AutoSmartCard model={model} onOpenExclusions={() => setExclusionModalOpen(true)} />
       ) : model.presets.length === 0 ? (
         <EmptyState title="Каталог не загружен" loading={!model.pollError}>
           {model.pollError ? "Ядро недоступно — проверьте локальный API." : "Загружаю каталог ядра…"}
         </EmptyState>
+      ) : model.effectiveMode === "system" ? (
+        <SystemStrategies model={model} />
       ) : (
-        <ProfileGrid
-          model={model}
-          onAddCustom={handleOpenAdd}
-          onEditCustom={handleOpenEdit}
-        />
+        <ProfileGrid model={model} />
       )}
 
       <CustomServiceModal
         isOpen={modalOpen}
         onClose={() => setModalOpen(false)}
         service={editingService}
-        onSaved={handleSaved}
+        auto={model.effectiveMode === "auto"}
       />
 
       <ExclusionPickerModal

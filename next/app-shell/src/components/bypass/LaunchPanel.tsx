@@ -11,6 +11,7 @@ const HOSTLIST_MODES: DropdownOption<HostlistMode>[] = [
 ];
 
 export function LaunchPanel({ model }: { model: BypassModel }) {
+  if (model.effectiveMode === "system" && model.isWindows) return null;
   return (
     <Panel title="Параметры запуска" note="Применяются к следующему запуску.">
       {model.needsPrompt && (
@@ -32,8 +33,8 @@ export function LaunchPanel({ model }: { model: BypassModel }) {
       )}
 
       <div className="launch-fields">
-        <div className="field field--grow">
-          <span className="field__label">Списки доменов</span>
+        {model.effectiveMode !== "system" && <div className="field field--grow">
+          <span className="field__label">Списки встроенных профилей</span>
           <Dropdown<HostlistMode>
             label="Списки доменов"
             value={model.mode}
@@ -41,7 +42,7 @@ export function LaunchPanel({ model }: { model: BypassModel }) {
             onChange={model.setMode}
             disabled={model.busy}
           />
-        </div>
+        </div>}
         {model.platformKnown && !model.isWindows && (
           <label className="field">
             <span className="field__label">qnum</span>
@@ -58,7 +59,7 @@ export function LaunchPanel({ model }: { model: BypassModel }) {
         )}
       </div>
       <p className="hint">
-        {model.isWindows ? "WinDivert фильтрует трафик автоматически." : "NFQUEUE использует указанный номер очереди."}
+        {model.isWindows ? "Для своих сайтов всегда используются указанные вами домены." : "NFQUEUE использует указанный номер очереди."}
       </p>
     </Panel>
   );

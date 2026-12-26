@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   updateHosts,
-  fetchCheckSites,
-  fetchCheckStatus,
+  probeSites,
   fetchPresets,
   fetchPrivilege,
   fetchWarpTunnelStatus,
@@ -18,6 +17,7 @@ import {
   stopWarpTunnel,
   stopWs,
   WsStartError,
+  WsSelection,
   WsStatus,
 } from "../../api";
 import { SERVICES } from "../../data/hostsServices";
@@ -30,7 +30,7 @@ import {
   isEnabled,
   isGameTarget,
   isUniversal,
-  loadDefaults,
+  enableOnlyTargets,
   loadEnabled,
   loadExcludedApps,
   loadExcludedTargets,
@@ -44,6 +44,7 @@ import {
   saveExcludedTargets,
   saveExcludeGames,
   saveProfileMode,
+  selectStrategies,
   targetProbe,
 } from "./presetCatalog";
 import {
@@ -56,7 +57,7 @@ import {
   reportProfileFailure,
   setActiveProfileInTop5,
 } from "./profileRanking";
-import { CustomService, readCustomServices } from "./customServices";
+import { readSiteCatalog } from "./customServices";
 import {
   benchmarkAllDnsForDomains,
   DnsProviderId,
@@ -68,7 +69,6 @@ import {
 } from "./targetDns";
 import { AppSettings, elevationBridge, requestAdmin, settingsBridge } from "../../electronBridge";
 
-const AUTO_PICK_POLLS = 160;
 const MAX_AUTO_CONFIG_ROUNDS = 10;
 const AUTO_WARP_FALLBACK_KEY = "pp.auto_warp_fallback";
 const LOG_KEEP = 500;
@@ -106,24 +106,9 @@ function findServiceMatch(target: string) {
   );
 }
 
-async function probeSites(domains: string[], timeoutMs: number, attempts: number, progress?: (done: number) => void) {
-  const job = await fetchCheckSites(domains, { timeoutMs, attempts });
-  for (let poll = 0; poll < AUTO_PICK_POLLS; poll++) {
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    const check = await fetchCheckStatus();
-    if (check.started_at !== job.started_at) throw new Error("Уже начата другая проверка сайтов.");
-    progress?.(check.results.length);
-    if (!check.done) continue;
-    const results = new Map(check.results.map((item) => [item.domain.toLowerCase(), item]));
-    return domains.map((domain) => {
-      const item = results.get(domain.toLowerCase());
-      if (!item || (item.status !== "blocked" && !Number.isFinite(item.ms))) {
-        throw new Error(`Нет результата проверки для ${domain}.`);
-      }
-      return { ...item, domain };
-    });
-  }
-  throw new Error(`Проверка не завершилась за ${AUTO_PICK_POLLS * 0.3} с.`);
+function restoreSession(previous: WsStatus, port: number, mode: HostlistMode, gameFilter: boolean) {
+  return startWs({ ...previous, names: previous.names ?? [] }, previous.qnum ?? port,
+    previous.hostlist_mode ?? mode, previous.game_filter ?? gameFilter);
 }
 
 export function useBypass(startRequested: boolean, onConsumed: () => void, visible: boolean) {
@@ -149,7 +134,7 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
   const [elevatedStart, setElevatedStart] = useState(false);
   const autostart = elevatedStart || startRequested;
   const [enabledMap, setEnabledMap] = useState<Record<string, boolean>>(loadEnabled);
-  const [defaultMap] = useState<Record<string, string>>(loadDefaults);
+  const [savedStrategy, setSavedStrategy] = useState(() => localStorage.getItem("pp.strategy"));
   const [rankingVersion, setRankingVersion] = useState(0);
   const [dnsMap, setDnsMap] = useState<Record<string, TargetDnsState>>(loadTargetDnsMap);
   const [testingDnsTarget, setTestingDnsTarget] = useState<string | null>(null);
@@ -164,14 +149,30 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
   const pendingForceFullRef = useRef(false);
   const autoTriggeredRef = useRef(false);
 
-  const [customServices, setCustomServices] = useState<CustomService[]>(readCustomServices);
+  const [{ sites: customServices, error: siteError }, setSiteCatalog] = useState(readSiteCatalog);
   const reloadCustomServices = useCallback(() => {
-    setCustomServices(readCustomServices());
+    setSiteCatalog(readSiteCatalog());
+    setDnsMap(loadTargetDnsMap());
+    setWarpFallbackTargets(loadWarpTargets());
+    setEnabledMap(loadEnabled());
+    setExcludedTargets(loadExcludedTargets());
+    setLastFullTuneTime(null);
+    setAutoNote("");
   }, []);
 
   useEffect(() => {
-    if (visible) reloadCustomServices();
-  }, [visible, reloadCustomServices]);
+    window.addEventListener("pp:sites-changed", reloadCustomServices);
+    return () => window.removeEventListener("pp:sites-changed", reloadCustomServices);
+  }, [reloadCustomServices]);
+
+  const strategies = useMemo(() => presets.filter((p) => p.strategy), [presets]);
+  const systemStrategy = status?.running && status.system_wide ? status.names?.[0]
+    : savedStrategy ? strategies.find((p) => p.name === savedStrategy)?.name : strategies[0]?.name;
+  function chooseStrategy(name: string) {
+    localStorage.setItem("pp.strategy", name);
+    setSavedStrategy(name);
+    setError("");
+  }
 
   const groups = useMemo(() => buildGroups(presets), [presets]);
   const universalGroups = groups.filter((g) => isUniversal(g.target));
@@ -198,12 +199,8 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
       ),
     [presets],
   );
-  const specificGroups = useMemo(() => {
+  const specificGroups = useMemo<PresetGroup[]>(() => {
     const builtin = groups.filter((g) => !isUniversal(g.target));
-    const fallbackPresets =
-      avoidGamePorts && safeCatalogPresets.length > 0
-        ? safeCatalogPresets
-        : builtin[0]?.presets || [];
     const normalizedBuiltin = builtin.map((g) => {
       if (
         avoidGamePorts &&
@@ -215,15 +212,13 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
       }
       return g;
     });
-    const customs: PresetGroup[] = customServices.map((c) => ({
-      target: c.name,
-      presets: fallbackPresets.slice(0, 10),
-    }));
+    const customs = customServices.filter((site) => site.domains.length && strategies.length)
+      .map((site) => ({ target: site.name, custom: true, presets: strategies }));
     return [...normalizedBuiltin, ...customs];
-  }, [groups, customServices, avoidGamePorts, safeCatalogPresets]);
+  }, [groups, customServices, strategies, avoidGamePorts, safeCatalogPresets]);
   const hasUniversal = universalGroups.length > 0;
   const universalKnown = presets.length > 0;
-  const effectiveMode: ProfileMode = profileMode;
+  const effectiveMode: ProfileMode = status?.running && status.system_wide ? "system" : profileMode;
 
   const [checkIntervalMinutes, setCheckIntervalMinutes] = useState(60);
   const [nextCheckSeconds, setNextCheckSeconds] = useState(60 * 60);
@@ -238,14 +233,15 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
     [specificGroups.length, autoBlockedCount],
   );
   const [changingWarp, setChangingWarp] = useState(false);
-  const [warpFallbackTargets, setWarpFallbackTargets] = useState<string[]>(() => {
+  function loadWarpTargets(): string[] {
     try {
-      const raw = localStorage.getItem("primebypass_warp_fallback");
-      return raw ? JSON.parse(raw) : [];
+      const targets = JSON.parse(localStorage.getItem("primebypass_warp_fallback") || "[]");
+      return Array.isArray(targets) ? targets.filter((t) => typeof t === "string") : [];
     } catch {
       return [];
     }
-  });
+  }
+  const [warpFallbackTargets, setWarpFallbackTargets] = useState(loadWarpTargets);
 
   const rememberWarpTargets = useCallback((targets: string[]) => {
     setWarpFallbackTargets(targets);
@@ -303,6 +299,8 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
   const chooseProfileMode = useCallback(
     (next: ProfileMode) => {
       setProfileMode(next);
+      setAutoNote("");
+      setSearch("");
       saveProfileMode(next);
       setLastFullTuneTime(null);
       if (next === "auto" && next !== profileMode && !status?.running && !autoRunning) {
@@ -452,7 +450,7 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
         setExcludeGames(exGames);
         saveExcludeGames(exGames);
         if (exGames) {
-          disableGameTargetsInMap(true);
+          disableGameTargetsInMap(profileMode !== "system");
         }
         setRankingVersion((v) => v + 1);
         setLastFullTuneTime(null);
@@ -461,9 +459,10 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
 
     window.addEventListener("pp:settings-changed", onSettingsChanged);
     return () => { active = false; window.removeEventListener("pp:settings-changed", onSettingsChanged); };
-  }, [disableGameTargetsInMap]);
+  }, [disableGameTargetsInMap, profileMode]);
 
-  const visibleProfiles = specificGroups.filter((group) => groupMatches(group, search));
+  const visibleProfiles = specificGroups.filter((group) => !group.custom &&
+    (groupMatches(group, search) || findServiceMatch(group.target)?.domains.some((d) => d.includes(search.trim().toLowerCase()))));
   const enabledTargets = specificGroups
     .filter((group) => isEnabled(group.target, enabledMap))
     .map((g) => g.target);
@@ -566,9 +565,10 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
 
   const setAllProfiles = useCallback(
     async (value: boolean) => {
-      if (!(await ensureWindowsAccess(false))) return;
+      if (specificGroups.some((g) => findServiceMatch(g.target) && isEnabled(g.target, enabledMap) !== value) && !(await ensureWindowsAccess(false))) return;
       const next: Record<string, boolean> = {};
       for (const group of specificGroups) {
+        if (isEnabled(group.target, enabledMap) === value) continue;
         if (value && excludeGames && isGameTarget(group.target)) {
           next[group.target] = false;
           saveEnabled(group.target, false);
@@ -581,7 +581,7 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
       }
       setEnabledMap((prev) => ({ ...prev, ...next }));
     },
-    [specificGroups, excludeGames, syncHostsForTarget, status],
+    [specificGroups, enabledMap, excludeGames, syncHostsForTarget, status],
   );
 
   const selectDns = useCallback(
@@ -663,9 +663,14 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
   const chosenFor = useCallback(
     (group: PresetGroup): string => {
       void rankingVersion;
+      if (group.custom) {
+        const saved = localStorage.getItem(`pp.def.${group.target}`);
+        if (saved && strategies.some((p) => p.name === saved)) return saved;
+        return getBestProfileForTarget(group.target, strategies, false);
+      }
       return getBestProfileForTarget(group.target, group.presets, avoidGamePorts, safeCatalogPresets);
     },
-    [rankingVersion, avoidGamePorts, safeCatalogPresets],
+    [rankingVersion, avoidGamePorts, safeCatalogPresets, strategies],
   );
 
   const getTop5 = useCallback(
@@ -676,36 +681,25 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
     [rankingVersion, avoidGamePorts, safeCatalogPresets],
   );
 
+  function selectionFor(active: PresetGroup[]) {
+    return selectStrategies(Object.fromEntries(active.map((g) => [g.target, chosenFor(g)])), customServices);
+  }
+
   const selectPreset = useCallback(
     async (target: string, presetName: string) => {
       const group =
         specificGroups.find((g) => g.target === target) ||
         groups.find((g) => g.target === target);
       if (!group) return;
-      setActiveProfileInTop5(target, presetName, group.presets, avoidGamePorts, safeCatalogPresets);
+      if (group.custom) setActiveProfileInTop5(target, presetName, strategies, false);
+      else setActiveProfileInTop5(target, presetName, group.presets, avoidGamePorts, safeCatalogPresets);
       setRankingVersion((v) => v + 1);
       if (status?.running && isEnabled(target, enabledMap)) {
         try {
           await stopWs();
           await new Promise((r) => setTimeout(r, 350));
           const activeGroups = specificGroups.filter((g) => isEnabled(g.target, enabledMap));
-          const newNames = [
-            ...new Set(
-              activeGroups
-                .map((g) =>
-                  g.target === target
-                    ? presetName
-                    : getBestProfileForTarget(
-                        g.target,
-                        g.presets,
-                        avoidGamePorts,
-                        safeCatalogPresets,
-                      ),
-                )
-                .filter(Boolean),
-            ),
-          ];
-          if (newNames.length > 0 && await startWithNames(newNames)) {
+          if (await startSelection(selectionFor(activeGroups))) {
             setAutoNote(
               `Профиль для ${target} переключён на «${presetName}» и применён к активному обходу.`,
             );
@@ -715,7 +709,7 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
         }
       }
     },
-    [specificGroups, groups, avoidGamePorts, safeCatalogPresets, status?.running, enabledMap],
+    [specificGroups, groups, strategies, chosenFor, avoidGamePorts, safeCatalogPresets, status, enabledMap, customServices, mode, qnum],
   );
 
   const benchmarkTop5 = useCallback(
@@ -742,7 +736,7 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
         return;
       }
 
-      const candidates = getTop5(target, group.presets);
+      const candidates = custom ? getTop5Profiles(target, group.presets, false) : getTop5(target, group.presets);
       if (candidates.length === 0) return;
 
       setBenchmarkingTarget(target);
@@ -762,15 +756,15 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
       try {
         const initial = await fetchWsStatus();
         if (initial.running) {
-          if (!initial.names?.length) throw new Error("Не удалось определить текущие профили. Тест отменён.");
+          if (!initial.names?.length && !initial.custom_sites?.length) throw new Error("Не удалось определить текущие профили. Тест отменён.");
           await stopWs();
           restore = initial;
         }
         for (const candidate of candidates) {
-          const test = await startWs([candidate.name], port, mode, avoidGamePorts);
+          const test = await startWs(selectStrategies({ [target]: candidate.name }, customServices), port, mode, avoidGamePorts);
           testPid = test.pid;
           await new Promise((resolve) => setTimeout(resolve, 500));
-          const [item] = await probeSites([probeDomain], 3000, 2);
+          const [item] = await probeSites([probeDomain], { timeoutMs: 3000, attempts: 2 });
           const current = await fetchWsStatus();
           if (!current.running || current.pid !== testPid) throw new Error("Тестовый движок остановился или сменился.");
           await stopWs();
@@ -778,7 +772,7 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
           measurements.push({ name: candidate.name, status: item.status === "blocked" ? "failed" : item.status, ms: item.ms ?? 9999 });
         }
         for (const m of measurements) {
-          recordMeasuredProfileLatency(target, m.name, m.ms, m.status, group.presets, avoidGamePorts, safeCatalogPresets);
+          recordMeasuredProfileLatency(target, m.name, m.ms, m.status, group.presets, !custom && avoidGamePorts, custom ? [] : safeCatalogPresets);
         }
 
         const okSorted = measurements
@@ -794,8 +788,8 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
             target,
             winner.name,
             group.presets,
-            avoidGamePorts,
-            safeCatalogPresets,
+            !custom && avoidGamePorts,
+            custom ? [] : safeCatalogPresets,
           );
         }
 
@@ -822,7 +816,7 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
       } finally {
         try {
           if (testPid !== undefined && (await fetchWsStatus()).pid === testPid) await stopWs();
-          const restored = restore?.names ? await startWs(restore.names, restore.qnum ?? port, mode, avoidGamePorts) : null;
+          const restored = restore ? await restoreSession(restore, port, mode, avoidGamePorts) : null;
           const current = await fetchWsStatus();
           setStatus(current);
           if (restored && (!current.running || current.pid !== restored.pid)) throw new Error("Движок не запустился.");
@@ -874,21 +868,14 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
             await stopWs();
             await new Promise((r) => setTimeout(r, 400));
             const activeGroups = specificGroups.filter((g) => isEnabled(g.target, enabledMap));
-            const newNames = [
-              ...new Set(
-                activeGroups
-                  .map((g) => (g.target === target ? result.nextBestProfile : chosenFor(g)))
-                  .filter(Boolean),
-              ),
-            ];
-            await startWithNames(newNames);
+            await startSelection(selectionFor(activeGroups));
           } catch (e) {
             setError(String((e as Error).message));
           }
         }
       }
     },
-    [specificGroups, groups, chosenFor, avoidGamePorts, safeCatalogPresets, status?.running, enabledMap],
+    [specificGroups, groups, chosenFor, avoidGamePorts, safeCatalogPresets, status, enabledMap, customServices, mode, qnum],
   );
 
   const clearLog = useCallback(() => {
@@ -912,7 +899,7 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
     }
   }
 
-  async function startWithNames(names: string[]) {
+  async function startSelection(selection: WsSelection) {
     const port = Math.floor(Number(qnum));
     if (!Number.isFinite(port) || port <= 0 || port > 65535) {
       setError("qnum должен быть числом от 1 до 65535");
@@ -928,7 +915,7 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
         setAwaitingGrant(false);
         if (!granted) return;
       }
-      const started = await startWs(names, port, mode, avoidGamePorts);
+      const started = await startWs(selection, port, mode, avoidGamePorts);
       const current = await fetchWsStatus();
       setStatus(current);
       if (!current.running || current.pid !== started.pid) throw new Error("Движок завершился или сменился после запуска. Проверьте журнал.");
@@ -943,12 +930,12 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
           .map((line) => `[запуск] ${line}`);
         if (lines.length > 0) setLogLines((prev) => [...prev, ...lines].slice(-LOG_KEEP));
       }
-      if (!(err instanceof WsStartError) || err.status !== 400) return;
+      if (selection.system_wide || !(err instanceof WsStartError) || err.status !== 400) return;
       for (const target of enabledTargets) {
         const group = specificGroups.find((g) => g.target === target);
-        if (group && group.presets.length > 1) {
+        if (group && !group.custom && group.presets.length > 1) {
           const current = chosenFor(group);
-          if (names.includes(current) && err.message.includes(current)) {
+          if (selection.names.includes(current) && err.message.includes(current)) {
             const failover = reportProfileFailure(
               target,
               current,
@@ -993,6 +980,12 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
   async function start() {
     if (!status || pollError || presets.length === 0) return;
     if (benchmarkingTarget) return;
+    if (profileMode === "system") {
+      if (!systemStrategy) return setError("Выберите доступную стратегию для всей системы.");
+      chooseStrategy(systemStrategy);
+      await startSelection({ names: [systemStrategy], system_wide: true });
+      return;
+    }
     const activeGroups = specificGroups
       .filter((group) => {
         if (excludeGames && isGameTarget(group.target)) return false;
@@ -1008,16 +1001,12 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
         await runAutoPick({ autoStart: true, forceFull: true });
         return;
       }
-      const names = [...new Set(activeGroups.map(chosenFor).filter(Boolean))];
-      await startWithNames(names);
-      return;
     }
     if (activeGroups.length === 0) {
-      setError("Выберите хотя бы один сервис или нажмите «Автоопределение блокировок»");
+      setError("Отметьте хотя бы один сайт или выберите режим «Автоподбор».");
       return;
     }
-    const names = [...new Set(activeGroups.map(chosenFor).filter(Boolean))];
-    await startWithNames(names);
+    await startSelection(selectionFor(activeGroups));
   }
 
   async function stop() {
@@ -1028,8 +1017,10 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
       const current = await fetchWsStatus();
       setStatus(current);
       if (current.running) throw new Error("Движок всё ещё работает. Проверьте журнал.");
-      if (warpFallbackTargets.length > 0) await stopWarpTunnel();
-      rememberWarpTargets([]);
+      if (!status?.system_wide && warpFallbackTargets.length > 0) {
+        await stopWarpTunnel();
+        rememberWarpTargets([]);
+      }
       return true;
     } catch (e) {
       setError(String((e as Error).message));
@@ -1050,7 +1041,7 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
       return;
     }
 
-    if (!status || pollError) return;
+    if (!status || pollError || status.system_wide || profileMode === "system") return;
     if ((options?.autoStart || options?.forceFull) && !(await ensureWindowsAccess(true))) return;
     const isTargetExcluded = (target: string) =>
       (excludeGames && isGameTarget(target)) || effectiveExcludedTargetSet.has(target);
@@ -1058,7 +1049,7 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
     const probeTargets = specificGroups.filter((group) => !isTargetExcluded(group.target));
     const forceFull = Boolean(options?.forceFull);
     const wasRunningInitially = Boolean(status.running);
-    if (wasRunningInitially && !status.names?.length) {
+    if (wasRunningInitially && !status.names?.length && !status.custom_sites?.length) {
       setError("Не удалось определить текущие профили. Автоподбор отменён.");
       return;
     }
@@ -1067,17 +1058,11 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
       ? probeTargets.filter((group) => isEnabled(group.target, enabledMap))
       : probeTargets;
 
-    const probes = targetsToCheck
-      .map((group) => {
-        const custom = customServices.find(
-          (c) => c.name.toLowerCase() === group.target.toLowerCase(),
-        );
-        const domain =
-          custom && custom.domains[0] ? custom.domains[0] : targetProbe(group.target);
-        return { target: group.target, domain };
-      })
-      .filter((item) => item.domain !== "");
-
+    const probes = targetsToCheck.flatMap(({ target }) => {
+      const custom = customServices.find((c) => c.name === target);
+      return (custom?.domains ?? [targetProbe(target)]).filter(Boolean).map((domain) => ({ target, domain }));
+    });
+    const uniqueDomains = [...new Set(probes.map((item) => item.domain))];
     if (probes.length === 0) {
       if (isCurrentlyRunning) {
         setLastCheckTime(Date.now());
@@ -1091,7 +1076,7 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
     setAutoRunning(true);
     setError("");
     setAutoNote("");
-    setAutoProgress({ done: 0, total: probes.length });
+    setAutoProgress({ done: 0, total: uniqueDomains.length });
     let trialPid: number | undefined;
     let removedInitial = false;
     const stopTrial = async () => {
@@ -1107,12 +1092,26 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
         setStatus(await fetchWsStatus());
       }
 
+      const checkTargets = async (targets: string[], timeoutMs: number, attempts: number) => {
+        const selected = probes.filter((p) => targets.includes(p.target));
+        const results = await probeSites(selected.map((p) => p.domain), { timeoutMs, attempts });
+        const byDomain = new Map(results.map((item) => [item.domain, item]));
+        const worst = new Map<string, SiteCheckResult>();
+        const severity = { ok: 0, slow: 1, blocked: 2 };
+        for (const { target, domain } of selected) {
+          const item = byDomain.get(domain)!;
+          const current = worst.get(target);
+          if (!current || severity[item.status] > severity[current.status] ||
+            (item.status === current.status && (item.ms ?? 0) > (current.ms ?? 0))) worst.set(target, item);
+        }
+        return worst;
+      };
+
       const tuneConfigsAndWarp = async (params: {
         targetsToTune: string[];
         allTargetNames: string[];
         initialLocked: Record<string, string>;
         existingWarpTargets: string[];
-        domainByTarget: Record<string, string>;
         markFullTune: boolean;
       }) => {
         const {
@@ -1120,7 +1119,6 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
           allTargetNames,
           initialLocked,
           existingWarpTargets,
-          domainByTarget,
           markFullTune,
         } = params;
 
@@ -1141,12 +1139,9 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
         for (const target of targetsToTune) {
           const group = probeTargets.find((g) => g.target === target);
           if (!group) continue;
-          candidatesByTarget[target] = getOrderedPresetCandidates(
-            target,
-            group.presets,
-            avoidGamePorts,
-            safeCatalogPresets,
-          );
+          candidatesByTarget[target] = group.custom
+            ? [...new Set([chosenFor(group), ...strategies.map((p) => p.name)])]
+            : getOrderedPresetCandidates(target, group.presets, avoidGamePorts, safeCatalogPresets);
         }
 
         const maxRounds = Math.min(
@@ -1158,17 +1153,15 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
 
         for (let r = 0; r < maxRounds && stillFailing.length > 0; r += 1) {
           const testedPreset: Record<string, string> = {};
-          const namesSet = new Set<string>(Object.values(lockedPreset));
           for (const t of stillFailing) {
             const list = candidatesByTarget[t] || [];
             const cand = list[r] ?? list[list.length - 1];
             if (cand) {
               testedPreset[t] = cand;
-              namesSet.add(cand);
             }
           }
-          const names = [...namesSet];
-          if (names.length === 0) break;
+          if (!Object.keys(testedPreset).length) break;
+          const selection = selectStrategies({ ...lockedPreset, ...testedPreset }, customServices);
 
           if (r > 0 || isCurrentlyRunning) {
             await stopTrial();
@@ -1179,26 +1172,18 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
             `Шаг 2/3 (конфиг ${r + 1}/${maxRounds}): тестирую стратегии для ${stillFailing.join(", ")}…`,
           );
 
-          const test = await startWs(names, port, mode, avoidGamePorts);
+          const test = await startWs(selection, port, mode, avoidGamePorts);
           trialPid = test.pid;
           await new Promise((rWait) => setTimeout(rWait, 400));
 
-          const failingDomains = stillFailing
-            .map((t) => domainByTarget[t])
-            .filter(Boolean);
-          const roundResults = await probeSites(failingDomains, 2000, 1);
+          const roundResults = await checkTargets(stillFailing, 2000, 1);
           if ((await fetchWsStatus()).pid !== test.pid) throw new Error("Во время проверки движок остановился или сменился.");
-          const roundResultMap = new Map<string, SiteCheckResult>();
-          for (const item of roundResults) {
-            roundResultMap.set(item.domain.toLowerCase(), item);
-          }
 
           const nextStillFailing: string[] = [];
           for (const t of stillFailing) {
-            const domain = domainByTarget[t];
             const group = probeTargets.find((g) => g.target === t);
             const presetName = testedPreset[t];
-            const check = domain ? roundResultMap.get(domain.toLowerCase()) : undefined;
+            const check = roundResults.get(t);
             if (!check) throw new Error(`Нет результата проверки для ${t}.`);
             const statusVal = check.status === "blocked" ? "failed" : check.status;
             const msVal = check.ms ?? 9999;
@@ -1210,8 +1195,8 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
                 msVal,
                 statusVal,
                 group.presets,
-                avoidGamePorts,
-                safeCatalogPresets,
+                !group.custom && avoidGamePorts,
+                group.custom ? [] : safeCatalogPresets,
               );
             }
 
@@ -1222,8 +1207,8 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
                   t,
                   presetName,
                   group.presets,
-                  avoidGamePorts,
-                  safeCatalogPresets,
+                  !group.custom && avoidGamePorts,
+                  group.custom ? [] : safeCatalogPresets,
                 );
               }
             } else {
@@ -1243,31 +1228,24 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
 
         // Применяем итоговый набор DPI-конфигов и выполняем финальную проверку ВСЕХ targetsToTune,
         // чтобы отследить конфликты слияния пресетов (например YouTube/LinkedIn после добавления следующего конфига).
-        let finalLockedNames = [...new Set(Object.values(lockedPreset).filter(Boolean))];
+        let hasLocked = Object.keys(lockedPreset).length > 0;
         if (stillFailing.length > 0) {
           await stopTrial();
-          if (finalLockedNames.length > 0) {
+          if (hasLocked) {
             await new Promise((rWait) => setTimeout(rWait, 250));
-            trialPid = (await startWs(finalLockedNames, port, mode, avoidGamePorts)).pid;
+            trialPid = (await startWs(selectStrategies(lockedPreset, customServices), port, mode, avoidGamePorts)).pid;
           }
         }
 
-        if (finalLockedNames.length > 0) {
+        if (hasLocked) {
           await new Promise((rWait) => setTimeout(rWait, 400));
-          const allVerifyDomains = targetsToTune.map((t) => domainByTarget[t]).filter(Boolean);
           setAutoNote("Проверяю итоговую совместимость выбранных DPI-конфигов…");
-          const finalResults = await probeSites(allVerifyDomains, 2500, 1);
-          if (finalResults.length > 0) {
-            const finalMap = new Map<string, SiteCheckResult>();
-            for (const item of finalResults) {
-              finalMap.set(item.domain.toLowerCase(), item);
-            }
+          const finalResults = await checkTargets(targetsToTune, 2500, 1);
+          if (finalResults.size) {
             let brokeAfterMerge = false;
             const failingSet = new Set(stillFailing);
             for (const t of targetsToTune) {
-              const domain = domainByTarget[t];
-              const check = domain ? finalMap.get(domain.toLowerCase()) : undefined;
-              if (!check || check.status !== "ok") {
+              if (finalResults.get(t)?.status !== "ok") {
                 if (lockedPreset[t]) {
                   delete lockedPreset[t];
                   brokeAfterMerge = true;
@@ -1279,22 +1257,19 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
               }
             }
             if (brokeAfterMerge) {
-              const survivingNames = [
-                ...new Set(Object.values(lockedPreset).filter(Boolean)),
-              ];
+              hasLocked = Object.keys(lockedPreset).length > 0;
               await stopTrial();
-              if (survivingNames.length > 0) {
+              if (hasLocked) {
                 await new Promise((rWait) => setTimeout(rWait, 250));
-                trialPid = (await startWs(survivingNames, port, mode, avoidGamePorts)).pid;
+                trialPid = (await startWs(selectStrategies(lockedPreset, customServices), port, mode, avoidGamePorts)).pid;
               }
-              finalLockedNames = survivingNames;
             }
           }
         }
 
         const current = await fetchWsStatus();
         setStatus(current);
-        if (finalLockedNames.length && (!current.running || current.pid !== trialPid)) throw new Error("Движок остановился после проверки.");
+        if (hasLocked && (!current.running || current.pid !== trialPid)) throw new Error("Движок остановился после проверки.");
         if (stillFailing.length === 0) {
           if (warpFallbackTargets.length !== existingWarpTargets.length) await applyWarpTargets(existingWarpTargets);
           setAutoNote(
@@ -1314,9 +1289,9 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
               return;
             }
             await new Promise((resolve) => setTimeout(resolve, 1400));
-            const checks = await probeSites(stillFailing.map((t) => domainByTarget[t]), 4000, 2);
-            const verified = stillFailing.filter((_, i) => checks[i].status === "ok");
-            const unavailable = stillFailing.filter((_, i) => checks[i].status !== "ok");
+            const checks = await checkTargets(stillFailing, 4000, 2);
+            const verified = stillFailing.filter((t) => checks.get(t)?.status === "ok");
+            const unavailable = stillFailing.filter((t) => checks.get(t)?.status !== "ok");
             if (unavailable.length) await applyWarpTargets([...existingWarpTargets, ...verified]);
             const patch: Record<string, TargetDnsState> = {};
             for (const t of verified) {
@@ -1355,23 +1330,14 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
       };
 
       setAutoNote("Шаг 1/3: проверяю доступность сервисов и подбираю чистый DNS…");
-      const results = await probeSites(probes.map((item) => item.domain), 2200, 1, (done) => {
-        setAutoProgress({ done, total: probes.length });
+      const results = await probeSites(uniqueDomains, { timeoutMs: 2200, attempts: 1 }, (partial) => {
+        setAutoProgress({ done: partial.length, total: uniqueDomains.length });
       });
-
-      const domainByTarget: Record<string, string> = {};
-      for (const item of probes) {
-        domainByTarget[item.target] = item.domain;
-      }
+      const blocked = new Set(results.filter((item) => item.status !== "ok").map((item) => item.domain));
+      const picked = [...new Set(probes.filter((p) => blocked.has(p.domain)).map((p) => p.target))];
 
       if (isCurrentlyRunning) {
-        // Обход уже работает: проверяем деградацию ("blocked" или "slow")
-        const degradedDomains = new Set(
-          results.filter((item) => item.status !== "ok").map((item) => item.domain),
-        );
-        const degradedTargets = probes
-          .filter((item) => degradedDomains.has(item.domain))
-          .map((item) => item.target);
+        const degradedTargets = picked;
 
         setLastCheckTime(Date.now());
         setNextCheckSeconds(checkIntervalMinutes * 60);
@@ -1392,33 +1358,19 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
             existingWarp.push(group.target);
             continue;
           }
-          const best = getBestProfileForTarget(
-            group.target,
-            group.presets,
-            avoidGamePorts,
-            safeCatalogPresets,
-          );
+          const best = chosenFor(group);
           if (best) initialLocked[group.target] = best;
         }
 
         await tuneConfigsAndWarp({
           targetsToTune: degradedTargets,
-          allTargetNames: probes.map((p) => p.target),
+          allTargetNames: targetsToCheck.map((g) => g.target),
           initialLocked,
           existingWarpTargets: existingWarp,
-          domainByTarget,
           markFullTune: true,
         });
         return;
       }
-
-      // Фаза 1: определяем заблокированные сервисы и параллельно подбираем чистый DNS
-      const blocked = new Set(
-        results.filter((item) => item.status !== "ok").map((item) => item.domain),
-      );
-      const picked = probes
-        .filter((item) => blocked.has(item.domain))
-        .map((item) => item.target);
 
       const next: Record<string, boolean> = {};
       for (const group of specificGroups) {
@@ -1433,15 +1385,13 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
 
       const updatedDnsMap = { ...dnsMap };
       await Promise.all(
-        probes
-          .filter((item) => next[item.target])
-          .map(async (item) => {
-            const match = findServiceMatch(item.target);
-            const domains = match ? match.domains : [item.domain];
-            const bench = await benchmarkAllDnsForDomains(domains);
-            updatedDnsMap[item.target] = bench.state;
-            saveTargetDns(item.target, bench.state);
-          }),
+        picked.map(async (target) => {
+          if (customServices.some((s) => s.name === target)) return;
+          const domains = findServiceMatch(target)?.domains ?? [targetProbe(target)];
+          const bench = await benchmarkAllDnsForDomains(domains);
+          updatedDnsMap[target] = bench.state;
+          saveTargetDns(target, bench.state);
+        }),
       );
       setDnsMap(updatedDnsMap);
 
@@ -1486,7 +1436,6 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
         allTargetNames: picked,
         initialLocked: {},
         existingWarpTargets: [],
-        domainByTarget,
         markFullTune: true,
       });
     } catch (e) {
@@ -1496,8 +1445,8 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
       if (trialPid !== undefined || removedInitial) {
         try {
           if (trialPid !== undefined && (await fetchWsStatus()).pid === trialPid) await stopWs();
-          const restored = removedInitial && status.names?.length
-            ? await startWs(status.names, status.qnum ?? Number(qnum), mode, avoidGamePorts)
+          const restored = removedInitial
+            ? await restoreSession(status, Number(qnum), mode, avoidGamePorts)
             : null;
           const current = await fetchWsStatus();
           setStatus(current);
@@ -1554,61 +1503,26 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
   ]);
 
   useEffect(() => {
-    const onForceFullTune = () => {
-      if (!presets.length || !status || autoRunningRef.current) return;
-      try {
-        localStorage.removeItem("pp.restart_needed");
-        localStorage.removeItem("pp.force_full_tune");
-      } catch {
-        // ignore
-      }
-      setEnabledMap(loadEnabled());
-      setRankingVersion((v) => v + 1);
-      autoTriggeredRef.current = true;
-      chooseProfileMode("auto");
-      void runAutoPickRef.current({ autoStart: true, forceFull: true });
-    };
-    window.addEventListener("pp:force-full-tune", onForceFullTune);
-    return () => window.removeEventListener("pp:force-full-tune", onForceFullTune);
-  }, [chooseProfileMode, presets.length, status]);
-
-  useEffect(() => {
-    if (presets.length === 0 || !status || autoRunning) return;
-    let restartNeeded = false;
-    let forceFullTune = false;
-    try {
-      if (localStorage.getItem("pp.restart_needed") === "1") {
-        localStorage.removeItem("pp.restart_needed");
-        restartNeeded = true;
-      }
-      if (localStorage.getItem("pp.force_full_tune") === "1") {
-        localStorage.removeItem("pp.force_full_tune");
-        forceFullTune = true;
-      }
-    } catch {
-      // ignore
-    }
-    if (restartNeeded || forceFullTune) {
-      if (elevationBridge()?.restricted) {
-        setError("Автоматический перезапуск отменён: нужны права администратора.");
+    const selectBlocked = (event: Event) => {
+      if (status?.running || autoRunningRef.current || starting || benchmarkingTarget) {
+        setError("Сначала остановите обход или дождитесь окончания проверки, затем выберите профили снова.");
         return;
       }
-      setEnabledMap(loadEnabled());
-      setRankingVersion((v) => v + 1);
-      if (forceFullTune) {
-        autoTriggeredRef.current = true;
-        chooseProfileMode("auto");
-        void runAutoPickRef.current({ autoStart: true, forceFull: true });
-      } else {
-        chooseProfileMode("profiles");
-        if (status.running) {
-          void restart();
-        } else {
-          void start();
-        }
+      const targets = (event as CustomEvent<string[]>).detail;
+      const available = specificGroups.filter((g) => !excludeGames || !isGameTarget(g.target));
+      const selected = available.filter((g) => targets.includes(g.target));
+      if (!selected.length) {
+        setError("Нет доступных профилей для выбранных сайтов. Проверьте каталог и игровой фильтр.");
+        return;
       }
-    }
-  }, [presets.length, status, chooseProfileMode, autoRunning, restart]);
+      enableOnlyTargets(selected.map((g) => g.target), specificGroups.map((g) => g.target));
+      setEnabledMap(loadEnabled());
+      chooseProfileMode("profiles");
+      setAutoNote(`Выбрано профилей: ${selected.length}. Проверьте выбор и нажмите «Включить».`);
+    };
+    window.addEventListener("pp:select-blocked", selectBlocked);
+    return () => window.removeEventListener("pp:select-blocked", selectBlocked);
+  }, [chooseProfileMode, specificGroups, excludeGames, status, starting, benchmarkingTarget]);
 
   useEffect(() => {
     elevationBridge()
@@ -1640,6 +1554,9 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
 
   return {
     presets,
+    strategies,
+    systemStrategy,
+    chooseStrategy,
     specificGroups,
     visibleProfiles,
     enabledTargets,
@@ -1648,7 +1565,7 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
     effectiveMode,
     profileMode,
     customServices,
-    reloadCustomServices,
+    siteError,
     warpFallbackTargets,
     changingWarp,
     toggleWarpForTarget,

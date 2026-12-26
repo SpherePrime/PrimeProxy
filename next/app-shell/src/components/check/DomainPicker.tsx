@@ -3,19 +3,18 @@ import { CHECK_GROUPS, CheckGroup } from "../../data/checkDomains";
 import { IconCheck } from "../Icons";
 import { ServiceBadge } from "../ServiceBadge";
 import { Panel } from "../ui/Panel";
-import { readCustomServices } from "../bypass/customServices";
 import type { SiteCheckModel } from "./useSiteCheck";
 
 export function DomainPicker({ model }: { model: SiteCheckModel }) {
   const groups: CheckGroup[] = useMemo(() => {
-    const custom = readCustomServices();
-    if (custom.length === 0) return CHECK_GROUPS;
+    const custom = model.customServices.filter((s) => s.domains.length);
+    if (!custom.length) return CHECK_GROUPS;
     const customGroup: CheckGroup = {
-      title: "Свои сайты",
-      services: custom.flatMap((s) => s.domains.map((d) => ({ name: s.name, domain: d }))),
+      title: "Мои сайты",
+      services: custom.flatMap((s) => s.domains.map((domain) => ({ name: s.domains.length > 1 ? domain : s.name, domain }))),
     };
-    return [...CHECK_GROUPS, customGroup];
-  }, []);
+    return [customGroup, ...CHECK_GROUPS];
+  }, [model.customServices]);
 
   return (
     <Panel
