@@ -1397,6 +1397,7 @@ struct ManagedTunnel {
     pid: u32,
     mode: String,
     domains: Vec<String>,
+    included_processes: Vec<String>,
     endpoint: String,
     proxy_port: u16,
     game_filter: bool,
@@ -1764,6 +1765,7 @@ pub fn build_sing_box_config(
     creds: &WarpCredentials,
     mode: &str,
     domains: &[String],
+    included_processes: &[String],
     excluded_processes: &[String],
     endpoint: &str,
     proxy_port: u16,
@@ -1774,8 +1776,8 @@ pub fn build_sing_box_config(
             "неизвестный режим туннеля: {mode} (ожидается split, full или proxy)"
         ));
     }
-    if mode == "split" && domains.is_empty() {
-        return Err("для раздельного туннеля нужно указать хотя бы один домен".to_string());
+    if mode == "split" && domains.is_empty() && included_processes.is_empty() {
+        return Err("Для раздельного туннеля нужен домен или приложение.".to_string());
     }
     let (ep_ip, ep_port) = parse_endpoint_host_port(endpoint)?;
     let addr_v4 = ensure_cidr(&creds.address_v4, "/32");
@@ -1801,10 +1803,12 @@ pub fn build_sing_box_config(
         }));
     }
     let dns_final = if mode == "split" {
-        dns_rules.push(json!({
-            "domain_suffix": filtered_domains,
-            "server": "remote-dns",
-        }));
+        if !filtered_domains.is_empty() {
+            dns_rules.push(json!({
+                "domain_suffix": filtered_domains,
+                "server": "remote-dns",
+            }));
+        }
         "local-dns"
     } else if mode == "full" {
         dns_rules.push(json!({
@@ -1875,7 +1879,7 @@ pub fn build_sing_box_config(
             "outbound": "direct",
         }));
         route_rules.push(json!({
-            "protocol": "udp",
+            "network": "udp",
             "port_range": ["1024:49999"],
             "outbound": "direct",
         }));
@@ -1892,10 +1896,19 @@ pub fn build_sing_box_config(
             "inbound": ["socks-in"],
             "outbound": "proxy",
         }));
-        route_rules.push(json!({
-            "domain_suffix": filtered_domains,
-            "outbound": "proxy",
-        }));
+        if !included_processes.is_empty() {
+            route_rules.push(json!({
+                "inbound": ["tun-in"],
+                "process_name": included_processes,
+                "outbound": "proxy",
+            }));
+        }
+        if !filtered_domains.is_empty() {
+            route_rules.push(json!({
+                "domain_suffix": filtered_domains,
+                "outbound": "proxy",
+            }));
+        }
     } else if mode == "full" {
         route_rules.push(json!({
             "domain_suffix": ["ru", "su", "xn--p1ai"],
@@ -1978,6 +1991,8 @@ pub struct StartTunnelRequest {
     #[serde(default)]
     pub domains: Option<Vec<String>>,
     #[serde(default)]
+    pub included_processes: Vec<String>,
+    #[serde(default)]
     pub excluded_processes: Option<Vec<String>>,
     #[serde(default)]
     pub proxy_port: Option<u16>,
@@ -1992,7 +2007,7 @@ pub async fn tunnel_status(State(state): State<WarpTunnelState>) -> Json<Value> 
     let core_path = locate_sing_box_exe(&state.inner.resources_dir);
     let core_installed = core_path.is_some();
 
-    let (running, pid, mode, domains, endpoint, proxy_port, game_filter, last_error) = match state.inner.data.lock() {
+    let (running, pid, mode, domains, included_processes, endpoint, proxy_port, game_filter, last_error) = match state.inner.data.lock() {
         Ok(mut guard) => {
             if let Some(tunnel) = guard.active.as_mut() {
                 match tunnel.child.try_wait() {
@@ -2019,6 +2034,7 @@ pub async fn tunnel_status(State(state): State<WarpTunnelState>) -> Json<Value> 
                     Some(tunnel.pid),
                     Some(tunnel.mode.clone()),
                     tunnel.domains.clone(),
+                    tunnel.included_processes.clone(),
                     Some(tunnel.endpoint.clone()),
                     Some(tunnel.proxy_port),
                     tunnel.game_filter,
@@ -2029,6 +2045,7 @@ pub async fn tunnel_status(State(state): State<WarpTunnelState>) -> Json<Value> 
                     false,
                     None,
                     None,
+                    Vec::new(),
                     Vec::new(),
                     None,
                     None,
@@ -2041,6 +2058,7 @@ pub async fn tunnel_status(State(state): State<WarpTunnelState>) -> Json<Value> 
             false,
             None,
             None,
+            Vec::new(),
             Vec::new(),
             None,
             None,
@@ -2055,6 +2073,7 @@ pub async fn tunnel_status(State(state): State<WarpTunnelState>) -> Json<Value> 
         "pid": pid,
         "mode": mode,
         "domains": domains,
+        "included_processes": included_processes,
         "endpoint": endpoint,
         "proxy_port": proxy_port,
         "game_filter": game_filter,
@@ -2133,7 +2152,16 @@ pub async fn tunnel_start(
     let mut domains = normalize_tunnel_domains(req.domains.as_deref().unwrap_or(&[]));
     let excluded_processes = req.excluded_processes.unwrap_or_default();
     let game_filter = req.game_filter.unwrap_or(false);
-    if mode == "split" && domains.is_empty() {
+    let included_processes = if mode == "split" { req.included_processes } else { Vec::new() };
+    if included_processes.iter().any(|name| {
+        name.len() <= 4 || name.len() > 255 || !name.to_ascii_lowercase().ends_with(".exe")
+            || name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|']) || name.chars().any(char::is_control)
+    }) {
+        return Err((StatusCode::BAD_REQUEST, Json(json!({
+            "ok": false, "error": "Укажите имя приложения с расширением .exe без пути."
+        }))));
+    }
+    if mode == "split" && domains.is_empty() && included_processes.is_empty() {
         domains = vec![
             "telegram.org".to_string(),
             "t.me".to_string(),
@@ -2210,6 +2238,7 @@ pub async fn tunnel_start(
             &creds,
             &mode,
             &domains,
+            &included_processes,
             &excluded_processes,
             &endpoint,
             proxy_port,
@@ -2368,6 +2397,7 @@ pub async fn tunnel_start(
                             pid,
                             mode: mode.clone(),
                             domains: domains.clone(),
+                            included_processes: included_processes.clone(),
                             endpoint: endpoint.clone(),
                             proxy_port,
                             game_filter,
@@ -2380,6 +2410,7 @@ pub async fn tunnel_start(
                         "pid": pid,
                         "mode": mode,
                         "domains": domains,
+                        "included_processes": included_processes,
                         "endpoint": endpoint,
                         "proxy_port": proxy_port,
                         "game_filter": game_filter,
@@ -2590,6 +2621,23 @@ mod tests {
     }
 
     #[test]
+    fn split_desktop_routes_work_without_web_domains_and_respect_exclusions() {
+        let apps = ["Telegram.exe".to_string(), "Other.exe".to_string()];
+        let cfg = build_sing_box_config(
+            &sample_creds(), "split", &[], &apps, &["Other.exe".to_string()],
+            "162.159.192.1:2408", 40000, true,
+        ).expect("process-only split");
+        let rules = cfg["route"]["rules"].as_array().unwrap();
+        let direct = rules.iter().position(|r| r["process_name"].as_array().is_some_and(|p| p.contains(&json!("Other.exe"))) && r["outbound"] == "direct").unwrap();
+        let selected = rules.iter().position(|r| r["process_name"] == json!(apps) && r["outbound"] == "proxy").unwrap();
+        assert!(direct < selected);
+        assert_eq!(rules[selected]["inbound"], json!(["tun-in"]));
+        assert_eq!(cfg["route"]["final"], "direct");
+        assert!(!rules.iter().any(|r| r["domain_suffix"] == json!([])));
+        assert!(!cfg["dns"]["rules"].as_array().unwrap().iter().any(|r| r["server"] == "remote-dns"));
+    }
+
+    #[test]
     fn sing_box_config_builds_split_full_and_proxy_modes() {
         let creds = sample_creds();
         let domains = normalize_tunnel_domains(&[
@@ -2604,6 +2652,7 @@ mod tests {
             &creds,
             "split",
             &domains,
+            &[],
             &["cs2.exe".to_string()],
             "162.159.192.1:2408",
             40000,
@@ -2636,7 +2685,7 @@ mod tests {
         assert_eq!(split["route"]["final"], "direct");
 
         // Пустой split отклоняется, чтобы случайно не пускать лишнее через WARP.
-        assert!(build_sing_box_config(&creds, "split", &[], &[], "162.159.192.1:2408", 40000, false).is_err());
+        assert!(build_sing_box_config(&creds, "split", &[], &[], &[], "162.159.192.1:2408", 40000, false).is_err());
 
         // AmneziaWG + QUIC параметры в endpoints[0].
         let ep = &split["endpoints"][0];
@@ -2653,7 +2702,7 @@ mod tests {
         assert_eq!(ep["peers"][0]["reserved"], json!([12, 34, 56]));
 
         // Режим full: .ru/.su/.xn--p1ai идут в direct/local-dns, final = proxy.
-        let full = build_sing_box_config(&creds, "full", &[], &[], "188.114.96.1:2408", 40000, false)
+        let full = build_sing_box_config(&creds, "full", &[], &[], &[], "188.114.96.1:2408", 40000, false)
             .expect("full config");
         assert_eq!(full["dns"]["final"], "remote-dns");
         assert_eq!(full["dns"]["rules"][0]["domain_suffix"], json!(["ru", "su", "xn--p1ai"]));
@@ -2663,7 +2712,7 @@ mod tests {
         assert_eq!(full["inbounds"].as_array().expect("inbounds").len(), 2);
 
         // Режим proxy: только socks-in (без tun), final = proxy.
-        let proxy = build_sing_box_config(&creds, "proxy", &[], &[], "162.159.193.10:2408", 41234, false)
+        let proxy = build_sing_box_config(&creds, "proxy", &[], &[], &[], "162.159.193.10:2408", 41234, false)
             .expect("proxy config");
         assert_eq!(proxy["inbounds"].as_array().expect("inbounds").len(), 1);
         assert_eq!(proxy["inbounds"][0]["type"], "socks");
@@ -2676,6 +2725,7 @@ mod tests {
             "full",
             &[],
             &[],
+            &[],
             "188.114.96.1:2408",
             40000,
             true,
@@ -2683,7 +2733,7 @@ mod tests {
         .expect("game filter config");
         let rules = with_game_filter["route"]["rules"].as_array().expect("rules");
         assert!(rules.iter().any(|r| {
-            r.get("protocol") == Some(&json!("udp"))
+            r.get("network") == Some(&json!("udp"))
                 && r.get("port_range") == Some(&json!(["1024:49999"]))
                 && r.get("outbound") == Some(&json!("direct"))
         }));

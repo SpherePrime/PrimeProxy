@@ -18,6 +18,7 @@ export function TunnelSteps({ model }: { model: TgModel }) {
           </li>
         ))}
       </ol>
+      <Notice tone="hint">Без прокси в Telegram: в Cloudflare WARP выберите «Сайты и приложения», добавьте Telegram.exe и подключите туннель. Отключите прокси в клиенте и перезапустите его.</Notice>
       {model.running && model.status?.last_front && <Notice tone="hint">Последний маршрут: {model.status.last_front}</Notice>}
       {model.status?.last_error && <Notice tone="warn">Последняя ошибка: {model.status.last_error}</Notice>}
     </Panel>

@@ -34,6 +34,7 @@ interface Session {
   status: WsStatus;
   port: number;
   gameFilter: boolean;
+  excludedDomains?: string[];
   mode: HostlistMode;
 }
 
@@ -61,13 +62,18 @@ async function resumeSession(previous: WsStatus, { port, mode, gameFilter }: Ses
   }
 }
 
+function systemSelection(name: string, session: Session) {
+  return { names: [name], system_wide: true, ...(session.excludedDomains?.length && { excluded_domains: session.excludedDomains }) };
+}
+
 export async function applyStrategy(name: string, session: Session) {
   const previous = await pauseSession(session);
   if (!previous) return;
   try {
-    const started = await startWs({ names: [name], system_wide: true }, session.port, "none", session.gameFilter);
+    const started = await startWs(systemSelection(name, session), session.port, "none", session.gameFilter);
     const current = await fetchWsStatus();
     if (!current.running || current.pid !== started.pid) throw new Error("Стратегия не запустилась.");
+    return current;
   } catch (error) {
     await resumeSession(previous, session);
     throw error;
@@ -91,7 +97,7 @@ export async function compareStrategies(
       progress(name, index);
       let pid: number;
       try {
-        const started = await startWs({ names: [name], system_wide: true }, session.port, "none", session.gameFilter);
+        const started = await startWs(systemSelection(name, session), session.port, "none", session.gameFilter);
         pid = started.pid;
       } catch (error) {
         if (!(error instanceof WsStartError) || error.status !== 400) throw error;
@@ -107,7 +113,14 @@ export async function compareStrategies(
         if (!current.running || current.pid !== pid) continue;
         const results = await probeSites(domains, { attempts: 1, timeoutMs: 3500, finishBatch: true }, undefined, signal);
         signal.throwIfAborted();
-        const opened = results.filter(r => r.status !== "blocked");
+        const usable = (r: typeof results[number]) => r.status !== "blocked" && !/^HTTP (?:451|5\d\d)$/.test(r.detail);
+        const opened = results.filter(usable);
+        const retry = results.filter(r => !usable(r)).map(r => r.domain);
+        if (retry.length) {
+          const second = await probeSites(retry, { attempts: 1, timeoutMs: 3500, finishBatch: true }, undefined, signal);
+          signal.throwIfAborted();
+          opened.push(...second.filter(usable));
+        }
         if (opened.length) {
           const ms = opened.reduce((sum, r) => sum + r.ms!, 0) / opened.length;
           measured = { name, opened: opened.length, ms };
@@ -129,7 +142,8 @@ export async function compareStrategies(
     }
     signal.throwIfAborted();
     if (failed === strategies.length) throw new Error(`Стратегии не запустились. ${lastFailure}`);
-    scores.sort((a, b) => b.opened - a.opened || a.ms - b.ms);
+    const score = (result: StrategyResult) => result.opened * (3500 - result.ms);
+    scores.sort((a, b) => score(b) - score(a) || b.opened - a.opened || a.ms - b.ms);
     return { top: scores.slice(0, 3), domains, failed };
   } finally {
     if (previous) await resumeSession(previous, session);

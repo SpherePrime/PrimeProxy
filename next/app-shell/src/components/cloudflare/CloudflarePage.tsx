@@ -30,6 +30,7 @@ function formatUptime(seconds: number): string {
 
 const QUICK_SERVICE_PRESETS = [
   { label: "YouTube", domain: "youtube.com" },
+  { label: "Telegram", domain: "Telegram.exe" },
   { label: "Telegram", domain: "telegram.org" },
   { label: "Gemini", domain: "gemini.google.com" },
   { label: "Notion", domain: "notion.so" },
@@ -52,8 +53,8 @@ interface BuiltinModeOption {
 const BUILTIN_MODES: BuiltinModeOption[] = [
   {
     id: "split",
-    title: "По доменам",
-    desc: "Только сайты из списка используют WARP. Другие подключения идут напрямую.",
+    title: "Сайты и приложения",
+    desc: "Через WARP идут выбранные домены и программы, в том числе при подключении по IP.",
     badge: "Рекомендуется",
     tag: "Split Tunnel",
   },
@@ -117,7 +118,7 @@ export function CloudflarePage() {
     ? currentMode === "proxy"
       ? `Работает в режиме локального SOCKS5-прокси на ${proxyAddress}. Трафик ОС идёт напрямую — направляйте через прокси нужные браузеры и программы.`
       : currentMode === "split"
-        ? "Только выбранные домены направляются через WARP. Остальной трафик идёт напрямую."
+        ? "Через WARP идут выбранные сайты и приложения с учётом исключений."
         : "Системный туннель работает с заданными исключениями."
     : isConnecting
       ? "Устанавливается защищённое соединение с краевой сетью Cloudflare (AmneziaWG)…"
@@ -336,10 +337,10 @@ export function CloudflarePage() {
                 <div className="warp-split-header">
                   <div>
                     <h4 style={{ margin: 0, fontSize: 13, fontWeight: 600 }}>
-                      Домены для раздельного туннелирования
+                      Сайты и приложения через WARP
                     </h4>
                     <p className="warp-split-note">
-                      Только указанные домены направляются через WARP. Онлайн-игры и весь остальной трафик идут напрямую.
+                      Укажите имя .exe без пути. Исключения имеют приоритет. После подключения перезапустите приложение.
                     </p>
                   </div>
                   <button
@@ -355,7 +356,8 @@ export function CloudflarePage() {
                 <div style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
                   <span style={{ fontSize: 11, color: "var(--text-mute)" }}>Быстрое добавление:</span>
                   {QUICK_SERVICE_PRESETS.map((p) => {
-                    const alreadyIn = model.splitDomains.includes(p.domain);
+                    const selected = model.splitDomains.find(item => item.toLowerCase() === p.domain.toLowerCase());
+                    const alreadyIn = Boolean(selected);
                     return (
                       <button
                         key={p.domain}
@@ -365,15 +367,15 @@ export function CloudflarePage() {
                         className={`chip chip--xs ${alreadyIn ? "chip--ok" : "chip--mute"}`}
                         style={{ cursor: "pointer", border: "1px solid var(--line)" }}
                         onClick={() => {
-                          if (alreadyIn) {
-                            model.removeSplitDomain(p.domain);
+                          if (selected) {
+                            model.removeSplitDomain(selected);
                           } else {
                             model.addSplitDomain(p.domain);
                           }
                         }}
                         title={alreadyIn ? `Удалить ${p.domain}` : `Добавить ${p.domain}`}
                       >
-                        <ServiceBadge name={p.label} size={20} /> {p.label}
+                        <ServiceBadge name={p.label} size={20} /> {p.domain === "Telegram.exe" ? p.domain : p.domain === "telegram.org" ? "Telegram Web" : p.label}
                         {alreadyIn ? <IconCheck size={12} /> : <IconPlus size={12} />}
                       </button>
                     );
@@ -401,7 +403,8 @@ export function CloudflarePage() {
                   <input
                     type="text"
                     className="warp-split-input"
-                    placeholder="Добавить домен (например, t.me или gemini.google.com)..."
+                    aria-label="Домен или приложение"
+                    placeholder="Например, t.me или Telegram.exe"
                     value={newDomain}
                     onChange={(e) => setNewDomain(e.target.value)}
                     onKeyDown={(e) => {

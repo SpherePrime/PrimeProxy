@@ -29,6 +29,7 @@ export function useTgProxy() {
   const [port, setPort] = useState(String(DEFAULT_PORT));
   const [domain, setDomain] = useState("");
   const [busy, setBusy] = useState(false);
+  const [opening, setOpening] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [worker, setWorker] = useState<TgWorkerData | null>(null);
@@ -84,30 +85,46 @@ export function useTgProxy() {
   const link = running ? status!.link : "";
   const address = running ? `${status!.host}:${status!.port}` : `${host.trim() || DEFAULT_HOST}:${port || "—"}`;
 
+  async function openTelegram(url: string) {
+    setOpening(true);
+    setError("");
+    setNotice("");
+    try {
+      await openProxyLink(url);
+      setNotice("Подтвердите добавление прокси в Telegram.");
+    } catch (error) {
+      setError(`Не удалось открыть Telegram. Скопируйте ссылку вручную. ${(error as Error).message}`);
+    } finally {
+      setOpening(false);
+    }
+  }
+
   async function connect(open = false) {
+    if (busy || opening || !status) return;
+    if (running) {
+      if (open) await openTelegram(status.link);
+      return;
+    }
     setNotice("");
     const value = Number(port);
-    if (!running && (!/^\d+$/.test(port.trim()) || !Number.isInteger(value) || value <= 0 || value > 65535)) {
+    if (!/^\d+$/.test(port.trim()) || !Number.isInteger(value) || value <= 0 || value > 65535) {
       setError("Порт должен быть числом от 1 до 65535");
       return;
     }
     setBusy(true);
     setError("");
+    let link: string;
     try {
-      const proxy = running ? status! : await startTgProxy(host.trim() || DEFAULT_HOST, value, domain.trim());
-      if (!running) await load();
-      if (open) {
-        try {
-          await openProxyLink(proxy.link);
-        } catch (error) {
-          setError(`Не удалось открыть Telegram. Скопируйте ссылку вручную. ${(error as Error).message}`);
-        }
-      }
+      const proxy = await startTgProxy(host.trim() || DEFAULT_HOST, value, domain.trim());
+      link = proxy.link;
+      await load();
     } catch (e) {
       setError(String(e instanceof Error ? e.message : e));
+      return;
     } finally {
       setBusy(false);
     }
+    if (open) await openTelegram(link);
   }
 
   async function disconnect() {
@@ -155,6 +172,7 @@ export function useTgProxy() {
     domain,
     setDomain,
     busy,
+    opening,
     pollError,
     address,
     error: pollError || error,

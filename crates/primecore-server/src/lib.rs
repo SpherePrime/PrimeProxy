@@ -693,12 +693,51 @@ fn port(value: Option<&str>) -> std::io::Result<u16> {
     }
 }
 
+fn session_router(token: Option<String>) -> Router {
+    let router = build_router();
+    let Some(token) = token else { return router };
+    router.layer(axum::middleware::from_fn(move |request: axum::extract::Request, next: axum::middleware::Next| {
+        let authorized = request.uri().path() == "/health"
+            || request.method() == axum::http::Method::OPTIONS
+            || request.headers().get("x-prime-session").is_some_and(|v| v.as_bytes() == token.as_bytes());
+        async move {
+            use axum::response::IntoResponse;
+            if authorized {
+                next.run(request).await
+            } else {
+                StatusCode::UNAUTHORIZED.into_response()
+            }
+        }
+    }))
+}
+
 pub async fn run() -> std::io::Result<()> {
     let address = format!("127.0.0.1:{}", port(std::env::var("PRIMECORE_PORT").ok().as_deref())?);
     let listener = tokio::net::TcpListener::bind(&address).await.map_err(|error| {
         std::io::Error::new(error.kind(), format!("Не удалось занять {address}: {error}"))
     })?;
-    axum::serve(listener, build_router()).await
+    let token = std::env::var("PRIMECORE_SESSION").ok().filter(|s| !s.is_empty());
+    axum::serve(listener, session_router(token)).await
+}
+
+#[tokio::test]
+async fn sidecar_session_protects_local_api_without_breaking_health() {
+    use axum::{body::Body, http::Request};
+    use tower::ServiceExt;
+    let app = session_router(Some("test-session".into()));
+    for (route, key, expected) in [
+        ("/health", None, StatusCode::OK),
+        ("/api/check/sites/status", None, StatusCode::UNAUTHORIZED),
+        ("/api/check/sites/status", Some("wrong"), StatusCode::UNAUTHORIZED),
+        ("/api/check/sites/status", Some("test-session"), StatusCode::OK),
+    ] {
+        let mut builder = Request::builder().uri(route);
+        if let Some(key) = key {
+            builder = builder.header("x-prime-session", key);
+        }
+        let response = app.clone().oneshot(builder.body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(response.status(), expected);
+    }
 }
 
 #[test]

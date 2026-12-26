@@ -48,6 +48,8 @@ export interface CheckUpdateResult {
 }
 
 export interface SettingsBridge {
+  backgroundStarted?: boolean;
+  rememberBypass?: (pid: number | null) => Promise<void>;
   get: () => Promise<AppSettings>;
   save: (patch: Partial<AppSettings>) => Promise<{ ok: boolean; settings: AppSettings; error?: string }>;
   checkUpdates: () => Promise<CheckUpdateResult>;
@@ -159,7 +161,7 @@ const LOCAL_STORAGE_SETTINGS_KEY = "primebypass_settings";
 
 const defaultSettings: AppSettings = {
   autostart: false,
-  startMinimized: false,
+  startMinimized: true,
   autoBypass: false,
   autoTelegram: false,
   autoWarp: false,

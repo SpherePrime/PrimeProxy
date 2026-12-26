@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { fetchWarpTunnelStatus, queryDns, startWarpTunnel, stopWarpTunnel } from "../../api";
-import { readExcludeGames, saveExcludeGames } from "../bypass/presetCatalog";
+import { loadExcludedApps, readExcludeGames, saveExcludeGames } from "../bypass/presetCatalog";
 import { getApiBase, settingsBridge, WarpMode, WarpStatus } from "../../electronBridge";
 
 const SPLIT_DOMAINS_KEY = "primebypass_warp_split_domains";
@@ -91,6 +91,14 @@ export const DEFAULT_WARP_DOMAINS: string[] = [
   "linkedin.com",
 ];
 
+function splitRoutes(entries: string[]) {
+  return {
+    domains: entries.filter(entry => !/\.exe$/i.test(entry)),
+    included_processes: entries.filter(entry => /\.exe$/i.test(entry)),
+    excluded_processes: loadExcludedApps().map(app => app.name),
+  };
+}
+
 function readSavedSplitDomains(): string[] {
   try {
     const raw = localStorage.getItem(SPLIT_DOMAINS_KEY);
@@ -99,7 +107,7 @@ function readSavedSplitDomains(): string[] {
       if (Array.isArray(parsed) && parsed.length > 0) {
         return parsed
           .map((item) => String(item || "").trim())
-          .filter((item) => item.length > 0 && !/\.exe$/i.test(item));
+          .filter((item) => item.length > 0);
       }
     }
   } catch (_) {}
@@ -138,7 +146,7 @@ export async function toggleSavedWarp(autostart = false) {
   }
   const endpoint = readSavedEndpoint();
   await startWarpTunnel({
-    mode: readSavedMode(), domains: readSavedSplitDomains(), proxy_port: 40000,
+    mode: readSavedMode(), ...splitRoutes(readSavedSplitDomains()), proxy_port: 40000,
     endpoint: endpoint === "auto" ? undefined : endpoint, game_filter: readExcludeGames(),
   });
 }
@@ -266,7 +274,7 @@ export function useCloudflareWarp() {
       try {
         const data = await startWarpTunnel({
           mode: targetMode,
-          domains: domainsList,
+          ...splitRoutes(domainsList),
           proxy_port: 40000,
           endpoint: endpointParam,
           game_filter: Boolean(gfVal),
@@ -359,9 +367,19 @@ export function useCloudflareWarp() {
 
   const addSplitDomain = useCallback(
     (domain: string): boolean => {
-      const clean = domain.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "");
-      if (!clean) return false;
-      if (splitDomains.includes(clean)) return false;
+      const entry = domain.trim();
+      const process = /\.exe$/i.test(entry);
+      if (process && (entry.length <= 4 || entry.length > 255 || /[\\/:*?"<>|]/.test(entry))) {
+        setError("Укажите имя приложения без пути, например Telegram.exe.");
+        return false;
+      }
+      if (process && loadExcludedApps().some(app => app.name.toLowerCase() === entry.toLowerCase())) {
+        setError("Сначала удалите приложение из исключений обхода.");
+        return false;
+      }
+      const clean = process ? entry : entry.toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "");
+      if (!clean || splitDomains.some(item => item.toLowerCase() === clean.toLowerCase())) return false;
+      setError(null);
       const next = [...splitDomains, clean];
       setSplitDomains(next);
       writeSavedSplitDomains(next);
@@ -377,9 +395,10 @@ export function useCloudflareWarp() {
     (domain: string) => {
       const next = splitDomains.filter((d) => d !== domain);
       if (!next.length) {
-        setError("В раздельном режиме нужен хотя бы один домен.");
+        setError("В раздельном режиме нужен домен или приложение.");
         return;
       }
+      setError(null);
       setSplitDomains(next);
       writeSavedSplitDomains(next);
       if (awgTunnel?.running && awgMode === "split") {

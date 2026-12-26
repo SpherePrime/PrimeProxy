@@ -14,10 +14,11 @@ function writeSettings(file, settings) {
 
 function commitSettings(current, patch, save, schedule) {
   const next = { ...current, ...patch };
+  const needsElevation = settings => !settings.startMinimized || Boolean(settings.autoBypass || settings.autoWarp);
   const needsTask = current.autostart !== next.autostart ||
-    (next.autostart && current.startMinimized !== next.startMinimized);
+    (next.autostart && (current.startMinimized !== next.startMinimized || needsElevation(current) !== needsElevation(next)));
   if (!save(next)) return { ok: false, settings: current, error: "Не удалось записать настройки." };
-  if (needsTask && !schedule(next.autostart, next.startMinimized)) {
+  if (needsTask && !schedule(next.autostart, next.startMinimized, needsElevation(next))) {
     const restored = save(current);
     return {
       ok: false,

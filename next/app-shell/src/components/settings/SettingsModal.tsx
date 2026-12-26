@@ -81,7 +81,8 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
     setSaving(true);
     setSaveError("");
     try {
-      const changesTask = patch.autostart !== undefined || (settings.autostart && patch.startMinimized !== undefined);
+      const changesTask = patch.autostart !== undefined || (settings.autostart &&
+        (patch.startMinimized !== undefined || patch.autoBypass !== undefined || patch.autoWarp !== undefined));
       if (changesTask && elevationBridge()?.restricted && !(await requestAdmin())) return;
       const result = await settingsBridge().save(patch);
       setSettings(result.settings);
@@ -98,7 +99,7 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
   const toggle = (key: keyof AppSettings) => save({ [key]: !settings[key] });
 
   const handleOpenTelegram = async () => {
-    setTgNotice({ tone: "hint", message: "Запускаю прокси Telegram…" });
+    setTgNotice({ tone: "hint", message: "Открываю Telegram…" });
     try {
       const data = await fetchTgProxy();
       const proxy = data.running ? data : await startTgProxy(data.host, data.port, data.domain || "");
@@ -149,7 +150,7 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
               <div className="setting-info">
                 <span className="setting-label">Автозапуск с Windows</span>
                 <span className="setting-desc">
-                  Запуск от имени администратора без всплывающего окна UAC (через Планировщик Windows)
+                  Запускать при входе в Windows через Планировщик заданий.
                 </span>
               </div>
               <Switch
@@ -162,15 +163,15 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
 
             <div className="setting-row">
               <div className="setting-info">
-                <span className="setting-label">Запускать свёрнутым</span>
+                <span className="setting-label">Запуск без окна</span>
                 <span className="setting-desc">
-                  При старте приложение сворачивается в системный трей без открытия главного окна
+                  Только трей и ядро. Включите автозапуск обхода или Telegram ниже. Для WARP нужен свёрнутый интерфейс.
                 </span>
               </div>
               <Switch
                 disabled={saving || loading || Boolean(loadError)}
                 on={settings.startMinimized}
-                label="Запускать свёрнутым"
+                label="Запуск без окна"
                 onToggle={() => void toggle("startMinimized")}
               />
             </div>
@@ -183,7 +184,7 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
               <div className="setting-info">
                 <span className="setting-label">Автозапуск обхода DPI</span>
                 <span className="setting-desc">
-                  Автоматически активировать обход блокировок сразу при запуске приложения
+                  В фоне восстановится последний успешный запуск. После изменения профиля включите обход один раз.
                 </span>
               </div>
               <Switch
@@ -228,7 +229,7 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
               <div className="setting-info">
                 <span className="setting-label">Не трогать игры</span>
                 <span className="setting-desc">
-                  При включении автоподбор пропускает игровые сервисы (Steam, Roblox, Epic Games, Riot/Valorant и др.) и избегает пресетов с широкими игровыми UDP-портами.
+                  Пропускать игровые сервисы. В режиме «Вся система» исключаются известные домены, включая Steam и Epic Games. Применяется при запуске обхода.
                 </span>
               </div>
               <Switch

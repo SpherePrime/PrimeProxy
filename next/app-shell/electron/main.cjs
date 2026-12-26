@@ -11,7 +11,7 @@ const path = require("path");
 const fs = require("fs");
 const { writeSettings, commitSettings } = require("./settings.cjs");
 const { installerMode, openInstallerWindow } = require("./installer.cjs");
-const { tokenIsElevated, elevationArgs, checkHealth, waitForCore } = require("./startup.cjs");
+const { tokenIsElevated, elevationArgs, checkHealth, waitForCore, launchSnapshot, resumeBypass, ensureTelegramProxy } = require("./startup.cjs");
 const { createWarpController } = require("./warp.cjs");
 const net = require("net");
 const { pathToFileURL } = require("node:url");
@@ -73,13 +73,20 @@ if (!setupMode) {
 
 let mainWindow = null;
 
-app.on("second-instance", () => {
-  if (mainWindow) {
+let backgroundStarted = false;
+let windowRequested = false;
+
+function showMain() {
+  windowRequested = true;
+  if (!mainWindow && appSessionStarted) {
+    void createWindow().catch(startupFailed);
+  } else if (mainWindow) {
     if (!mainWindow.isVisible()) mainWindow.show();
     if (mainWindow.isMinimized()) mainWindow.restore();
     mainWindow.focus();
   }
-});
+}
+app.on("second-instance", showMain);
 
 const PORT = Number(process.env.PRIMECORE_PORT || 7290);
 const BASE = `http://127.0.0.1:${PORT}`;
@@ -112,7 +119,6 @@ function sidecarPath() {
 
 const WINDOWS_DIR = process.env.SystemRoot || "C:\\Windows";
 const SYSTEM32 = path.join(WINDOWS_DIR, "System32");
-const EXPLORER = path.join(WINDOWS_DIR, "explorer.exe");
 const WHOAMI = path.join(SYSTEM32, "whoami.exe");
 const POWERSHELL = path.join(SYSTEM32, "WindowsPowerShell", "v1.0", "powershell.exe");
 
@@ -135,7 +141,7 @@ const RESUME_BYPASS = "--pb-resume-bypass";
 
 function relaunchElevated(extraArgs = []) {
   app.releaseSingleInstanceLock();
-  const args = elevationArgs(process.argv, app.isPackaged, extraArgs).map((value) => `"${value}"`).join(" ");
+  const args = elevationArgs(appSessionStarted && app.isPackaged ? [process.execPath] : process.argv, app.isPackaged, extraArgs).map((value) => `"${value}"`).join(" ");
   const script = [
     "$ErrorActionPreference = 'Stop'",
     `$start = @{ FilePath = '${process.execPath.replace(/'/g, "''")}'; WorkingDirectory = '${(app.isPackaged ? path.dirname(process.execPath) : process.cwd()).replace(/'/g, "''")}'; Verb = 'RunAs' }`,
@@ -166,11 +172,28 @@ function relaunchElevated(extraArgs = []) {
 }
 
 let sidecar = null;
+let sessionToken;
+
+function fetchCore(url, init = {}) {
+  if (!sessionToken || new URL(url).origin !== BASE) return fetch(url, init);
+  return fetch(url, { ...init, redirect: "error", headers: { ...init.headers, "x-prime-session": sessionToken } });
+}
+
+async function coreRequest(route, body) {
+  const response = await fetchCore(`${BASE}${route}`, {
+    signal: AbortSignal.timeout(body ? 35000 : 4000), redirect: "error",
+    ...(body && { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+  return data;
+}
 
 function startSidecar(binary) {
+  if (app.isPackaged || !process.env.VITE_URL) sessionToken = require("node:crypto").randomBytes(32).toString("hex");
   sidecar = spawn(binary, [], {
     cwd: repoRoot,
-    env: { ...process.env, PRIMECORE_PORT: String(PORT) },
+    env: { ...process.env, PRIMECORE_PORT: String(PORT), PRIMECORE_SESSION: sessionToken || "" },
     stdio: ["ignore", "inherit", "inherit"],
     // Ядро — консольная программа: без этого Windows открывает ей отдельное
     // чёрное окно рядом с интерфейсом.
@@ -192,7 +215,8 @@ function startSidecar(binary) {
 // того нет прав, запуск обхода упадёт с 740 и без объяснения.
 async function runningCoreIsElevated() {
   if (!(await checkHealth(BASE))) return null;
-  const response = await fetch(`${BASE}/api/ws/privilege`, { signal: AbortSignal.timeout(1500), redirect: "error" });
+  const response = await fetchCore(`${BASE}/api/ws/privilege`, { signal: AbortSignal.timeout(1500), redirect: "error" });
+  if (response.status === 401) return "protected";
   const data = await response.json();
   if (!response.ok && data?.error) throw new Error(data.error);
   if (typeof data?.granted !== "boolean") throw new Error(`Не удалось проверить права ядра на порту ${PORT}. Обновите или закройте запущенное ядро.`);
@@ -200,12 +224,13 @@ async function runningCoreIsElevated() {
 }
 
 async function waitCoreRelease() {
+  let state;
   for (let attempt = 0; attempt < 40; attempt += 1) {
-    const state = await runningCoreIsElevated();
-    if (state !== false) return state;
+    state = await runningCoreIsElevated();
+    if (state !== false && state !== "protected") return state;
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
-  return false;
+  return state;
 }
 
 let autostartPending = process.argv.includes(RESUME_BYPASS);
@@ -226,44 +251,16 @@ ipcMain.handle("files:pick", async (event, options = {}) => {
   return result.canceled ? null : result.filePaths[0] || null;
 });
 
-function launchViaExplorer(url) {
-  return new Promise((resolve, reject) => {
-    const child = spawn(EXPLORER, [url], {
-      detached: true,
-      stdio: "ignore",
-      windowsHide: true,
-    });
-    child.once("error", reject);
-    child.once("spawn", () => {
-      child.unref();
-      resolve();
-    });
-  });
-}
-
 async function openExternalUri(targetUrl) {
   const url = String(targetUrl || "").trim();
-  if (!url) return;
-  const isTelegramUri = url.startsWith("tg://");
-  if (isTelegramUri && !app.getApplicationNameForProtocol("tg://")) {
-    throw new Error("Не найдено приложение для ссылок tg://. Установите Telegram Desktop или скопируйте ссылку вручную.");
-  }
-  if (process.platform === "win32" && isTelegramUri && isElevated()) {
-    try {
-      await launchViaExplorer(url);
-      return;
-    } catch (_) {
-      // Если explorer.exe недоступен — пробуем штатный вызов ниже.
-    }
+  if (!url.startsWith("tg://")) return shell.openExternal(url);
+  if (!app.getApplicationNameForProtocol("tg://proxy")) {
+    throw new Error("Установите Telegram Desktop или назначьте его для ссылок tg:// в настройках Windows.");
   }
   try {
     await shell.openExternal(url);
-  } catch (err) {
-    if (process.platform === "win32" && isTelegramUri) {
-      await launchViaExplorer(url);
-      return;
-    }
-    throw err;
+  } catch {
+    throw new Error("Не удалось передать ссылку Telegram Desktop. Проверьте обработчик tg:// в настройках Windows.");
   }
 }
 
@@ -292,7 +289,7 @@ ipcMain.handle("files:reveal", (_event, target) => {
 ipcMain.handle("app:elevate", async (_event, options = {}) => {
   if (process.platform !== "win32") return { ok: false, error: "повышение через UAC есть только в Windows" };
   if (isElevated()) {
-    if (await runningCoreIsElevated()) return { ok: true, already: true };
+    if (await runningCoreIsElevated() === true) return { ok: true, already: true };
     return { ok: false, error: "Ядро не запущено с правами администратора. Закройте его и перезапустите PrimeBypass." };
   }
   if (!relaunchElevated(options.autostart === false ? [] : [RESUME_BYPASS])) {
@@ -305,6 +302,21 @@ ipcMain.handle("app:elevate", async (_event, options = {}) => {
 
 // ─────────────────────────── Настройки и автозапуск ──────────────────────────
 const SETTINGS_FILE = path.join(app.getPath("userData"), "settings.json");
+const SNAPSHOT_FILE = path.join(app.getPath("userData"), "last-bypass.json");
+
+ipcMain.handle("settings:remember-bypass", async (_event, pid) => {
+  const status = await coreRequest("/api/ws/status");
+  if (pid === null && !status.running) {
+    writeSettings(SNAPSHOT_FILE, null);
+    return;
+  }
+  writeSettings(SNAPSHOT_FILE, launchSnapshot(status, pid));
+});
+
+function lastBypass() {
+  return fs.existsSync(SNAPSHOT_FILE) ? JSON.parse(fs.readFileSync(SNAPSHOT_FILE, "utf8")) : null;
+}
+
 const TASK_NAME = "PrimeBypass";
 const SCHTASKS = path.join(SYSTEM32, "schtasks.exe");
 
@@ -314,7 +326,7 @@ function loadSettings() {
       const data = JSON.parse(fs.readFileSync(SETTINGS_FILE, "utf8"));
       return {
         autostart: Boolean(data.autostart),
-        startMinimized: Boolean(data.startMinimized),
+        startMinimized: data.startMinimized !== false,
         autoBypass: Boolean(data.autoBypass),
         autoTelegram: Boolean(data.autoTelegram),
         autoWarp: Boolean(data.autoWarp),
@@ -329,7 +341,7 @@ function loadSettings() {
   }
   return {
     autostart: false,
-    startMinimized: false,
+    startMinimized: true,
     autoBypass: false,
     autoTelegram: false,
     autoWarp: false,
@@ -363,7 +375,7 @@ function checkScheduledAutostart() {
   }
 }
 
-function syncWindowsAutostart(enabled, startMinimized) {
+function syncWindowsAutostart(enabled, startMinimized, elevated) {
   if (process.platform !== "win32") return false;
   try {
     if (enabled) {
@@ -376,7 +388,7 @@ function syncWindowsAutostart(enabled, startMinimized) {
         "/tn", TASK_NAME,
         "/tr", cmd,
         "/sc", "onlogon",
-        "/rl", "highest",
+        "/rl", elevated ? "highest" : "limited",
         "/f",
       ], { windowsHide: true, timeout: 5000 });
     } else {
@@ -425,6 +437,7 @@ const warpController = createWarpController({
   app,
   shell,
   corePort: PORT,
+  fetch: fetchCore,
   loadSettings,
   saveSettings,
   onStateChanged: (state) => {
@@ -434,7 +447,7 @@ const warpController = createWarpController({
       try {
         mainWindow.webContents.send("warp:status-changed", state);
       } catch (_) {}
-      updateTrayMenu(mainWindow);
+      updateTrayMenu();
     }
   },
 });
@@ -448,7 +461,7 @@ ipcMain.handle("warp:status", async (_event, options = {}) => {
   warpCachedConnected = Boolean(s.connected);
   if (s.mode) warpCachedMode = s.mode;
   if (mainWindow && (prevConnected !== warpCachedConnected || prevMode !== warpCachedMode)) {
-    updateTrayMenu(mainWindow);
+    updateTrayMenu();
   }
   return s;
 });
@@ -496,30 +509,13 @@ ipcMain.handle("warp:install", async (event) => {
 let tray = null;
 let trayUpdating = false;
 
-async function ensureTelegramProxy() {
-  const url = `${BASE}/api/tg/proxy`;
-  const status = await fetch(url, { signal: AbortSignal.timeout(3000) });
-  if (!status.ok) throw new Error(`Telegram HTTP ${status.status}`);
-  const data = await status.json();
-  if (data.running) return data;
-  const response = await fetch(`${url}/start`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ host: data.host, port: data.port, domain: data.domain || "" }),
-    signal: AbortSignal.timeout(10000),
-  });
-  const result = await response.json();
-  if (!response.ok || !result.running) throw new Error(result.error || "Прокси Telegram не запустился");
-  return result;
-}
-
-async function updateTrayMenu(win) {
+async function updateTrayMenu() {
   if (!tray || trayUpdating) return;
   trayUpdating = true;
   try {
     const running = async (route) => {
       try {
-        const response = await fetch(`${BASE}${route}`, { signal: AbortSignal.timeout(2000) });
+        const response = await fetchCore(`${BASE}${route}`, { signal: AbortSignal.timeout(2000) });
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const data = await response.json();
         return typeof data.running === "boolean" ? data.running : null;
@@ -535,11 +531,7 @@ async function updateTrayMenu(win) {
     const menu = Menu.buildFromTemplate([
       {
         label: "Открыть PrimeBypass",
-        click: () => {
-          if (!win.isVisible()) win.show();
-          if (win.isMinimized()) win.restore();
-          win.focus();
-        },
+        click: showMain,
       },
       { type: "separator" },
       {
@@ -550,15 +542,20 @@ async function updateTrayMenu(win) {
         click: async () => {
           try {
             if (bypassRunning) {
-              const response = await fetch(`${BASE}/api/ws/stop`, { method: "POST" });
+              const response = await fetchCore(`${BASE}/api/ws/stop`, { method: "POST" });
               if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            } else if (mainWindow) {
+              mainWindow.webContents.send("app:start-bypass");
+            } else if (!isElevated()) {
+              if (!relaunchElevated([RESUME_BYPASS])) throw new Error(elevationError);
+              app.exit(0);
             } else {
-              win.webContents.send("app:start-bypass");
+              await resumeBypass(coreRequest, lastBypass());
             }
           } catch (e) {
             dialog.showErrorBox("Не удалось переключить обход", e.message);
           }
-          setTimeout(() => updateTrayMenu(win), 600);
+          setTimeout(() => updateTrayMenu(), 600);
         },
       },
       {
@@ -569,22 +566,22 @@ async function updateTrayMenu(win) {
         click: async () => {
           try {
             if (tgRunning) {
-              const response = await fetch(`${BASE}/api/tg/proxy/stop`, { method: "POST" });
+              const response = await fetchCore(`${BASE}/api/tg/proxy/stop`, { method: "POST" });
               if (!response.ok) throw new Error(`HTTP ${response.status}`);
             } else {
-              await ensureTelegramProxy();
+              await ensureTelegramProxy(coreRequest);
             }
           } catch (e) {
             dialog.showErrorBox("Не удалось переключить прокси Telegram", e.message);
           }
-          setTimeout(() => updateTrayMenu(win), 600);
+          setTimeout(() => updateTrayMenu(), 600);
         },
       },
       {
         label: "  ↳ Открыть в Telegram",
         click: async () => {
           try {
-            const { link } = await ensureTelegramProxy();
+            const { link } = await ensureTelegramProxy(coreRequest);
             if (!link?.startsWith("tg://proxy?")) throw new Error("Нет ссылки MTProto");
             await openExternalUri(link);
           } catch (error) {
@@ -594,10 +591,10 @@ async function updateTrayMenu(win) {
       },
       {
         label: warpRunning === null ? "Cloudflare WARP: нет данных" : warpRunning ? "Cloudflare WARP: включён" : "Cloudflare WARP: выключен",
-        enabled: warpRunning !== null,
+        enabled: warpRunning !== null && Boolean(mainWindow),
         type: "checkbox",
         checked: Boolean(warpRunning),
-        click: () => win.webContents.send("app:toggle-warp"),
+        click: () => mainWindow?.webContents.send("app:toggle-warp"),
       },
       { type: "separator" },
       {
@@ -616,14 +613,14 @@ async function updateTrayMenu(win) {
 }
 
 ipcMain.on("app:refresh-tray", () => {
-  if (mainWindow && !mainWindow.isDestroyed()) void updateTrayMenu(mainWindow);
+  if (mainWindow && !mainWindow.isDestroyed()) void updateTrayMenu();
 });
 
 ipcMain.on("app:show-failure", () => {
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.show();
 });
 
-function createTray(win) {
+function createTray() {
   if (tray) return;
   const candidates = [
     path.join(__dirname, "..", "build", "icon.ico"),
@@ -641,9 +638,11 @@ function createTray(win) {
     }
     tray = new Tray(icon);
     tray.setToolTip("PrimeBypass — обход блокировок и безопасность");
-    updateTrayMenu(win);
+    updateTrayMenu();
 
     tray.on("click", () => {
+      const win = mainWindow;
+      if (!win) return showMain();
       if (win.isVisible()) {
         if (win.isMinimized()) {
           win.restore();
@@ -660,13 +659,9 @@ function createTray(win) {
       }
     });
 
-    tray.on("double-click", () => {
-      win.show();
-      if (win.isMinimized()) win.restore();
-      win.focus();
-    });
+    tray.on("double-click", showMain);
 
-    tray.on("right-click", () => updateTrayMenu(win));
+    tray.on("right-click", () => updateTrayMenu());
   } catch (err) {
     console.error(`не удалось инициализировать трей: ${err.message}`);
   }
@@ -675,7 +670,7 @@ function createTray(win) {
 async function createWindow() {
   const settings = loadSettings();
   const isMinimizedArg = process.argv.includes("--minimized") || process.argv.includes("-m");
-  const shouldStartMinimized = !restrictedStartup && (isMinimizedArg || (process.argv.includes(AUTOSTART_FLAG) && settings.startMinimized));
+  const shouldStartMinimized = !windowRequested && !restrictedStartup && (isMinimizedArg || (process.argv.includes(AUTOSTART_FLAG) && settings.startMinimized));
 
   const appIconPath = path.join(__dirname, "..", "build", "icon.ico");
   const window = new BrowserWindow({
@@ -694,12 +689,22 @@ async function createWindow() {
     backgroundColor: "#050609",
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),
-      additionalArguments: [`--primecore-api-base=${BASE}`, ...(restrictedStartup ? ["--pb-restricted"] : [])],
+      additionalArguments: [`--primecore-api-base=${BASE}`, ...(restrictedStartup ? ["--pb-restricted"] : []), ...(backgroundStarted ? ["--pb-background-started"] : [])],
     },
   });
 
   mainWindow = window;
-  createTray(window);
+  if (sessionToken) {
+    window.webContents.session.webRequest.onBeforeSendHeaders({ urls: ["http://127.0.0.1/*"] }, (details, callback) => {
+      if (details.webContentsId === window.webContents.id && new URL(details.url).origin === BASE &&
+          isTrustedRendererUrl(window.webContents.getURL())) {
+        details.requestHeaders["x-prime-session"] = sessionToken;
+      }
+      callback({ requestHeaders: details.requestHeaders });
+    });
+  }
+  createTray();
+  void updateTrayMenu();
 
   if (!shouldStartMinimized || !tray) {
     window.once("ready-to-show", () => window.show());
@@ -782,8 +787,12 @@ app.whenReady().then(async () => {
   }
   if (!app.hasSingleInstanceLock()) return;
   if (!Number.isInteger(PORT) || PORT < 1 || PORT > 65535) throw new Error("PRIMECORE_PORT должен быть числом от 1 до 65535.");
+  const settings = loadSettings();
+  const background = process.argv.includes(AUTOSTART_FLAG) && settings.autostart && settings.startMinimized && !settings.autoWarp && !autostartPending;
   const elevated = isElevated();
-  if (app.isPackaged && !elevated) {
+  if (app.isPackaged && !elevated && background && !settings.autoBypass) {
+    restrictedStartup = true;
+  } else if (app.isPackaged && !elevated) {
     if (!process.argv.includes("--pb-elevated") && relaunchElevated()) {
       app.exit(0);
       return;
@@ -821,16 +830,35 @@ app.whenReady().then(async () => {
     return;
   }
 
-  // Чужое живое ядро переиспользуем: свой процесс порт всё равно не займёт.
   const binary = sidecarPath();
+  if (coreElevated === "protected" || ((app.isPackaged || background) && coreElevated !== null)) {
+    throw new Error(`Порт ${PORT} занят другим ядром. Закройте его и запустите PrimeBypass снова.`);
+  }
   if (coreElevated === null) startSidecar(binary);
   await waitForCore(BASE, sidecar, binary);
+  if (sessionToken) await coreRequest("/api/ws/status");
   if (app.isQuitting) {
     if (sidecar?.pid) sidecar.kill();
     return;
   }
+  if (background && (!restrictedStartup || !settings.autoBypass)) {
+    backgroundStarted = true;
+    try {
+      if (settings.autoTelegram) await ensureTelegramProxy(coreRequest, true);
+    } catch (error) {
+      dialog.showErrorBox("Автозапуск Telegram", error.message);
+      windowRequested = true;
+    }
+    try {
+      if (settings.autoBypass) await resumeBypass(coreRequest, lastBypass());
+    } catch (error) {
+      dialog.showErrorBox("Автозапуск обхода", error.message);
+      windowRequested = true;
+    }
+    createTray();
+  }
   appSessionStarted = true;
-  await createWindow();
+  if (!backgroundStarted || windowRequested || !tray) await createWindow();
 
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow().catch(startupFailed);
@@ -841,7 +869,7 @@ async function stopEngine() {
   await Promise.all(
     ["/api/ws/stop", "/api/tg/proxy/stop", "/api/warp/tunnel/stop"].map(async (route) => {
       try {
-        const response = await fetch(`${BASE}${route}`, {
+        const response = await fetchCore(`${BASE}${route}`, {
           method: "POST",
           signal: AbortSignal.timeout(4000),
         });

@@ -1,0 +1,31 @@
+# Preset: general ALT14
+# Adapted from Flowseal/zapret-discord-youtube: general (ALT14).bat
+# Bundled www.google.com and google.com templates replace upstream quic_google2/3.
+
+--lua-init=@lua/zapret-lib.lua
+--lua-init=@lua/zapret-antidpi.lua
+--wf-tcp-out=80,443
+--wf-udp-out=443
+--blob=quic_google:@bin/quic_initial_www_google_com.bin
+--blob=quic_google_alt:@bin/quic_initial_google_com.bin
+--blob=stun2:@bin/stun2.bin
+--blob=tls_sochi:@bin/tls_clienthello_sochi_park.bin
+
+--name=general ALT14 TCP
+--filter-tcp=80,443
+--hostlist=lists/list-general.txt
+--out-range=-d8
+--payload=tls_client_hello,http_req
+--lua-desync=fake:blob=stun2:tcp_seq=-10000:tcp_ack=-66000:repeats=3
+--lua-desync=fake:blob=tls_sochi:tcp_seq=-10000:tcp_ack=-66000:repeats=6
+--lua-desync=multidisorder:pos=1,midsld
+
+--new
+--name=general ALT14 QUIC
+--filter-udp=443
+--hostlist=lists/list-general.txt
+--out-range=-n8
+--payload=quic_initial
+--lua-desync=fake:blob=quic_google:repeats=6
+--lua-desync=fake:blob=quic_google_alt:repeats=1
+--lua-desync=udplen:increment=32:min=1200:max=1300

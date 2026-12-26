@@ -196,6 +196,16 @@ function cleanWarpDomain(raw: string): string {
     .replace(/^\*\./, "");
 }
 
+export function getWarpProcessesForTargets(targets: string[], sites: CustomService[]) {
+  const processes = targets.flatMap(target => {
+    if (target === "Telegram") return ["Telegram.exe"];
+    if (target === "Discord") return ["Discord.exe", "DiscordPTB.exe", "DiscordCanary.exe"];
+    if (target === "WhatsApp") return ["WhatsApp.exe"];
+    return sites.find(site => site.name === target)?.processes ?? [];
+  });
+  return [...new Set(processes.filter(name => /\.exe$/i.test(name)))];
+}
+
 export function getWarpDomainsForTargets(
   targets: string[],
   customServices: CustomService[] = [],
@@ -299,7 +309,7 @@ export function isGameTarget(target: string): boolean {
     normalized.includes("valorant") ||
     normalized.includes("ubisoft") ||
     normalized.includes("uplay") ||
-    normalized.includes("itch") ||
+    normalized.includes("itch.io") ||
     normalized.includes("tanki") ||
     normalized.includes("blizzard") ||
     normalized.includes("battlenet") ||
@@ -380,17 +390,44 @@ export function saveExcludedApps(apps: ExcludedApp[]): void {
   }
 }
 
-export function mapExeToCatalogTarget(exeName: string): string | null {
+export function mapExeToCatalogTarget(exeName: string, sites: CustomService[] = []): string | null {
   const lower = exeName.trim().toLowerCase();
   if (!lower) return null;
+  const site = sites.find(s => s.processes.some(p => p.toLowerCase() === lower));
+  if (site) return site.name;
   if (lower === "steam.exe" || lower.startsWith("steam")) return "Steam";
   if (lower.startsWith("roblox")) return "Roblox";
-  if (lower === "epicgameslauncher.exe" || lower.startsWith("epicgames")) return "Epic Games";
+  if (lower.startsWith("epicgames") || lower === "epicwebhelper.exe" || lower.startsWith("fortniteclient")) return "Epic Games";
+  if (lower === "battle.net.exe") return "Battle.net";
+  if (lower === "eadesktop.exe" || lower === "origin.exe") return "EA / Origin";
+  if (lower === "galaxyclient.exe") return "GOG";
   if (lower.startsWith("riotclient") || lower.startsWith("valorant")) return "Riot/Valorant";
   if (lower === "upc.exe" || lower.startsWith("ubisoft")) return "Ubisoft";
   if (lower.startsWith("discord")) return "Discord";
   if (lower.startsWith("telegram")) return "Telegram";
   return null;
+}
+
+const gameDomains: Record<string, string[]> = {
+  Steam: [...TARGET_WARP_DOMAINS.Steam, "steamcontent.com", "steamserver.net", "steamusercontent.com", "steam-chat.com", "steamgames.com", "steamcdn-a.akamaihd.net"],
+  "Epic Games": [...TARGET_WARP_DOMAINS["Epic Games"], "epicgames.dev", "epicgamescdn.com", "fortnite.com", "epicgames-download1.akamaized.net"],
+  "Microsoft Store": ["apps.microsoft.com", "storeedgefd.dsx.mp.microsoft.com", "xbox.com", "xboxlive.com", "xboxservices.com"],
+  "EA / Origin": ["ea.com", "origin.com"],
+  "Battle.net": ["battle.net", "blizzard.com", "blzstatic.com"],
+  GOG: ["gog.com", "gog-statics.com"],
+  "Dead by Daylight": ["deadbydaylight.com", "bhvr.com"],
+  "Tanki Online": ["tankionline.com"],
+};
+
+export function systemExclusions(targets: Set<string>, games: boolean, sites: CustomService[]) {
+  const selected = new Set(targets);
+  if (games) {
+    for (const target of GAME_TARGETS) selected.add(target);
+    for (const site of sites) if (isGameTarget(site.name)) selected.add(site.name);
+  }
+  const domains = [...selected].flatMap(target => sites.find(s => s.name === target)?.domains ??
+    (Object.hasOwn(gameDomains, target) ? gameDomains[target] : Object.hasOwn(TARGET_WARP_DOMAINS, target) ? TARGET_WARP_DOMAINS[target] : []));
+  return [...new Set(domains)];
 }
 
 export type ProfileMode = "auto" | "profiles" | "system";

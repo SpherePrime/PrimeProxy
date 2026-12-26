@@ -23,7 +23,7 @@ import {
 } from "./customServices";
 import { CustomServiceModal } from "./CustomServiceModal";
 import { ExclusionPickerModal } from "./ExclusionPickerModal";
-import { categorizeProfiles, isEnabled, isGameTarget, ProfileMode } from "./presetCatalog";
+import { categorizeProfiles, GAME_TARGETS, isEnabled, isGameTarget, ProfileMode, systemExclusions } from "./presetCatalog";
 import { ProfileTile } from "./ProfileTile";
 import { strategyLabel } from "./strategyCheck";
 import type { BypassModel } from "./useBypass";
@@ -276,13 +276,16 @@ function ProfileGrid({ model }: { model: BypassModel }) {
   );
 }
 
-function SystemStrategies({ model }: { model: BypassModel }) {
+function SystemStrategies({ model, onOpenExclusions }: { model: BypassModel; onOpenExclusions: () => void }) {
   const query = model.search.toLowerCase().replace(/\s+/g, "");
   const items = model.strategies.filter(s => s.name.toLowerCase().replace(/\s+/g, "").includes(query));
   return (
     <section className="strategy-picker">
       <div className="site-toolbar">
         <h3 className="auto-smart__title">Стратегии <span className="chip chip--sm">{items.length}</span></h3>
+        <button type="button" className="btn btn--outline btn--sm" disabled={model.busy || model.running} onClick={onOpenExclusions}>
+          <IconShieldCheck size={14} /> Исключения · {model.excludedDomains.length}
+        </button>
         <SearchBox value={model.search} onChange={model.setSearch} placeholder="Поиск по названию" />
       </div>
       {!model.strategies.length ? (
@@ -415,7 +418,7 @@ export function ProfilesPanel({ model }: { model: BypassModel }) {
               { value: "system", label: "Вся система", disabled: model.running || model.autoRunning || model.busy },
             ]}
           />
-          {model.effectiveMode !== "system" && <button
+          <button
             type="button"
             className={`btn-game-filter ${model.excludeGames ? "is-active" : ""}`}
             disabled={model.busy || model.autoRunning}
@@ -424,7 +427,7 @@ export function ProfilesPanel({ model }: { model: BypassModel }) {
             title={
               model.excludeGames
                 ? "Исключать игровые сервисы и профили с игровыми портами"
-                : "Включить игровой фильтр: полностью исключить игры (Steam, Epic Games, Microsoft Store) и игровой трафик из обхода"
+                : "Исключить игровые сервисы, включая домены Steam и Epic Games"
             }
           >
             <IconGamepad size={14} />
@@ -432,7 +435,7 @@ export function ProfilesPanel({ model }: { model: BypassModel }) {
             <span className="btn-game-filter__badge">
               {model.excludeGames ? "ВКЛ" : "ВЫКЛ"}
             </span>
-          </button>}
+          </button>
         </div>
       }
     >
@@ -452,7 +455,7 @@ export function ProfilesPanel({ model }: { model: BypassModel }) {
           {model.pollError ? "Ядро недоступно — проверьте локальный API." : "Загружаю каталог ядра…"}
         </EmptyState>
       ) : model.effectiveMode === "system" ? (
-        <SystemStrategies model={model} />
+        <SystemStrategies model={model} onOpenExclusions={() => setExclusionModalOpen(true)} />
       ) : (
         <ProfileGrid model={model} />
       )}
@@ -468,7 +471,11 @@ export function ProfilesPanel({ model }: { model: BypassModel }) {
         onClose={() => setExclusionModalOpen(false)}
         excludedTargets={model.excludedTargets}
         excludedApps={model.excludedApps}
-        catalogTargets={model.specificGroups.map((g) => g.target)}
+        system={model.effectiveMode === "system"}
+        sites={model.customServices}
+        catalogTargets={model.effectiveMode === "system"
+          ? [...new Set([...GAME_TARGETS, ...model.specificGroups.map(g => g.target)])].filter(t => systemExclusions(new Set([t]), false, model.customServices).length)
+          : model.specificGroups.map(g => g.target)}
         onToggleTarget={model.toggleExcludedTarget}
         onToggleApp={model.toggleExcludedApp}
         onClearAll={model.clearExclusions}

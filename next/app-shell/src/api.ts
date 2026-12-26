@@ -128,11 +128,13 @@ export type HostlistMode = "none" | "hostlist" | "autohostlist";
 export interface WsSelection {
   names: string[];
   system_wide?: boolean;
+  excluded_domains?: string[];
   custom_sites?: { name: string; domains: string[] }[];
 }
 
 export interface WsStatus {
   system_wide?: boolean;
+  excluded_domains?: string[];
   custom_sites?: WsSelection["custom_sites"];
   hostlist_mode?: HostlistMode;
   game_filter?: boolean;
@@ -235,6 +237,7 @@ export async function startWs(
       names: selection.names,
       custom_sites: selection.custom_sites,
       system_wide: selection.system_wide,
+      excluded_domains: selection.excluded_domains,
       qnum,
       hostlist_mode: selection.system_wide ? "none" : hostlistMode,
       game_filter: Boolean(gameFilter),
@@ -286,6 +289,7 @@ export type SiteStatus = "ok" | "blocked" | "slow";
 export interface SiteCheckResult {
   domain: string;
   status: SiteStatus;
+  detail: string;
   ms: number | null;
 }
 
@@ -712,6 +716,7 @@ export interface WarpTunnelStatus {
   pid?: number | null;
   mode?: "split" | "full" | "proxy" | string;
   domains?: string[];
+  included_processes?: string[];
   endpoint?: string | null;
   proxy_port?: number;
   core_installed?: boolean;
@@ -738,6 +743,7 @@ export async function startWarpTunnel(opts: {
   mode?: "split" | "full" | "proxy";
   domains?: string[];
   game_filter?: boolean;
+  included_processes?: string[];
   excluded_processes?: string[];
   proxy_port?: number;
   endpoint?: string;

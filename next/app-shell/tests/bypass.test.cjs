@@ -98,6 +98,26 @@ test("WARP distinguishes token errors from missing rights, and proxy needs no el
   assert.equal(prompts, 1);
 });
 
+test("Split WARP restores process-only selections separately from DNS rules and keeps exclusions", async () => {
+  const catalog = load("components/bypass/presetCatalog.ts");
+  assert.deepEqual(catalog.getWarpProcessesForTargets(["Telegram", "Custom", "YouTube"], [
+    { name: "Custom", processes: ["Notes.exe", "Telegram.exe"] },
+  ]), ["Telegram.exe", "Notes.exe"]);
+  let request;
+  const localStorage = { getItem: key => key === "primebypass_warp_split_domains" ? '["Telegram.exe","Notes.exe"]' : null };
+  const warp = load("components/cloudflare/useCloudflareWarp.ts", {
+    "../../electronBridge": { getApiBase: () => "http://localhost" },
+    "../bypass/presetCatalog": { loadExcludedApps: () => [{ name: "game.exe" }], readExcludeGames: () => true },
+    "../../api": { fetchWarpTunnelStatus: async () => ({ ok: true, running: false }), startWarpTunnel: async body => { request = body; } },
+  }, { localStorage });
+  await warp.toggleSavedWarp(true);
+  assert.deepEqual(request.included_processes, ["Telegram.exe", "Notes.exe"]);
+  assert.deepEqual(request.excluded_processes, ["game.exe"]);
+  assert.deepEqual(request.domains, []);
+  assert.equal(request.mode, "split");
+  assert.equal(request.game_filter, true);
+});
+
 function siteCatalog() {
   const data = new Map();
   const localStorage = {
@@ -222,7 +242,7 @@ function strategyRig(running = false) {
   const controller = new AbortController();
   const domains = ["a.test", "b.test"];
   const starts = [], stops = [], progress = [];
-  const rig = { current: initial, controller, starts, stops, progress, domains };
+  const rig = { current: initial, controller, starts, stops, progress, domains, session };
   const { WsStartError } = api();
   const core = {
     WsStartError,
@@ -241,10 +261,13 @@ function strategyRig(running = false) {
       rig.current = { running: false, pid: null };
     },
     probeSites: async sites => {
-      assert.deepEqual(sites, domains);
+      assert.ok(sites.every(site => domains.includes(site)));
       assert.equal(rig.current.system_wide, true);
       const times = rig.times[rig.current.names[0]];
-      return times.map(ms => ({ status: ms === null ? "blocked" : ms > 2000 ? "slow" : "ok", ms }));
+      return sites.map(domain => {
+        const ms = times[domains.indexOf(domain)];
+        return { domain, status: ms === null ? "blocked" : ms > 2000 ? "slow" : "ok", ms };
+      });
     },
   };
   const actions = load("components/bypass/strategyCheck.ts", { "../../api": core }, { setTimeout: fn => fn() });
@@ -269,6 +292,44 @@ test("Top three prioritize reachability over average latency, ignore failed laun
   assert.deepEqual(rig.stops, [7, 21, 23, 24, 25, 26]);
   assert.deepEqual(rig.current.custom_sites, [{ name: "custom", domains: ["a.test"] }]);
   assert.deepEqual(rig.starts.at(-1), { selection: rig.starts.at(-1).selection, port: 700, mode: "hostlist", filter: true });
+});
+
+test("System games avoid shared infrastructure, include Steam and Epic and honor custom apps", () => {
+  const { systemExclusions, isGameTarget, mapExeToCatalogTarget } = load("components/bypass/presetCatalog.ts");
+  const sites = [{ name: "My app", domains: ["app.test"], processes: ["example.exe"] }];
+  assert.equal(isGameTarget("Twitch"), false);
+  assert.equal(mapExeToCatalogTarget("EXAMPLE.EXE", sites), "My app");
+  const suffixes = systemExclusions(new Set(["My app", "Steam"]), true, sites);
+  for (const suffix of ["steampowered.com", "steamcontent.com", "epicgames.com", "app.test"]) assert.ok(suffixes.includes(suffix));
+  for (const suffix of ["amazonaws.com", "akamaihd.net", "microsoft.com", "live.com", "twitch.tv"]) assert.ok(!suffixes.includes(suffix));
+  assert.deepEqual(systemExclusions(new Set(), false, sites), []);
+  assert.equal(new Set(suffixes).size, suffixes.length);
+});
+
+test("Exclusions apply to testing and winning ALT; retry only failed sites and reject HTTP 451/5xx", async () => {
+  const rig = strategyRig(true);
+  rig.session.excludedDomains = ["steampowered.com"];
+  const calls = [];
+  rig.api.probeSites = async sites => {
+    calls.push(sites);
+    return sites.map(domain => ({ domain, status: "ok", ms: 73, detail: domain === "a.test" ? "HTTP 200" : calls.length === 1 ? "HTTP 451" : "HTTP 503" }));
+  };
+  const result = await rig.run({ a: [] });
+  assert.deepEqual(calls, [rig.domains, ["b.test"]]);
+  assert.equal(result.top[0].opened, 1);
+  assert.deepEqual(rig.starts[0].selection.excluded_domains, rig.session.excludedDomains);
+  const apply = strategyRig(true);
+  apply.session.excludedDomains = rig.session.excludedDomains;
+  await apply.apply("a");
+  assert.deepEqual(apply.current.excluded_domains, rig.session.excludedDomains);
+});
+
+test("Ranking charges each missing site one probe timeout", async () => {
+  const rig = strategyRig();
+  while (rig.domains.length < 34) rig.domains.push(`${rig.domains.length}.test`);
+  const latencies = (count, ms) => Array.from({ length: 34 }, (_, i) => i < count ? ms : null);
+  const result = await rig.run({ ALT9: latencies(28, 605), ALT3: latencies(27, 446), fast: latencies(10, 30) });
+  assert.deepEqual(result.top.map(t => t.name), ["ALT3", "ALT9", "fast"]);
 });
 
 test("No placeholders for blocked strategies; a rejected catalog is not a network result", async () => {

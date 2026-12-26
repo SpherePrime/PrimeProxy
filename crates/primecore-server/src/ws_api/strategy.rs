@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use super::{launch_args_from_preset_text, preset_error, preset_path, TCP_PORTS, UDP_PORTS};
 
 const MAX_DOMAINS: usize = 64;
+const MAX_EXCLUDED_DOMAINS: usize = 256;
 
 #[derive(Clone, Deserialize, Serialize)]
 pub struct CustomSite {
@@ -16,31 +17,47 @@ impl CustomSite {
             return Err(format!("Для сайта укажите от 1 до {MAX_DOMAINS} доменов"));
         }
         self.name = self.name.trim().to_string();
-        let mut domains = Vec::new();
-        for raw in &self.domains {
-            let host = raw.trim_matches(' ');
-            let host = host.strip_suffix('.').unwrap_or(host);
-            if host.len() > 253
-                || !host.rsplit_once('.').is_some_and(|(_, tld)| {
-                    tld.bytes().any(|b| b.is_ascii_alphabetic())
-                })
-                || !host.split('.').all(|label| {
-                    (1..=63).contains(&label.len())
-                        && !label.starts_with('-')
-                        && !label.ends_with('-')
-                        && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-                })
-            {
-                return Err("Укажите домен в ASCII без протокола, порта и пути (например, example.com)".to_string());
-            }
-            let domain = host.to_ascii_lowercase();
-            if !domains.contains(&domain) {
-                domains.push(domain);
-            }
-        }
-        self.domains = domains;
+        self.domains = normalize_domains(&self.domains)?;
         Ok(())
     }
+}
+
+pub(super) fn normalize_exclusions(raw: &[String]) -> Result<Vec<String>, String> {
+    if raw.len() > MAX_EXCLUDED_DOMAINS {
+        return Err(format!("Можно исключить не больше {MAX_EXCLUDED_DOMAINS} доменов"));
+    }
+    normalize_domains(raw)
+}
+
+fn normalize_domains(raw_domains: &[String]) -> Result<Vec<String>, String> {
+    let mut domains = Vec::new();
+    for raw in raw_domains {
+        let host = raw.trim_matches(' ');
+        let host = host.strip_suffix('.').unwrap_or(host);
+        if host.len() > 253
+            || !host.rsplit_once('.').is_some_and(|(_, tld)| {
+                tld.bytes().any(|b| b.is_ascii_alphabetic())
+            })
+            || !host.split('.').all(|label| {
+                (1..=63).contains(&label.len())
+                    && !label.starts_with('-')
+                    && !label.ends_with('-')
+                    && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            })
+        {
+            return Err("Укажите домен в ASCII без протокола, порта и пути (например, example.com)".to_string());
+        }
+        let domain = host.to_ascii_lowercase();
+        if !domains.contains(&domain) {
+            domains.push(domain);
+        }
+    }
+    Ok(domains)
+}
+
+pub(super) enum Scope<'a> {
+    System { excluded_domains: &'a [String] },
+    Site(&'a CustomSite),
 }
 
 pub(super) struct Strategy {
@@ -64,6 +81,7 @@ impl Strategy {
             "general ALT9 1.9.5" => "Подмена хоста с TCP MD5 (HostFakeSplit)",
             "general ALT10" => "Ложный пакет 4PDA со сдвигом времени TCP",
             "general ALT11" => "Ложные пакеты и перекрытие 664 байта (Fake + MultiSplit)",
+            "general ALT14" => "STUN и Сочи Парк, MultiDisorder и UDP +32 (локальные шаблоны QUIC)",
             "general SIMPLE FAKE" => "Ложный пакет Google со сдвигом времени TCP",
             "general SIMPLE FAKE ALT" => "Ложный пакет Google со сдвигом номера TCP",
             "general SIMPLE FAKE ALT2" => "Ложные пакеты со сдвигом времени TCP (Fake)",
@@ -72,17 +90,32 @@ impl Strategy {
             "general FAKE TLS AUTO ALT" => "Ложный ClientHello и FakeDSplit со сдвигом TCP",
             "general FAKE TLS AUTO ALT2" => "Ложный ClientHello и MultiSplit со сдвигом номера TCP",
             "general FAKE TLS AUTO ALT3" => "Ложный ClientHello и MultiSplit со сдвигом времени TCP",
+            "general FAKE TLS AUTO ALT4" => "Ложный ClientHello, Сферум для HTTP и MultiDisorder (IP QUIC)",
             "slow split" => "Разделение запроса с паузой 150 мс",
             "slow disorder" => "Обратный порядок частей запроса с паузой 60 мс",
             _ => versioned_description(name)?,
         };
         let args = launch_args_from_preset_text(text);
+        let first_profile = args.iter().position(|arg| arg.starts_with("--name="))?;
         let find = |header: &[&str]| {
-            args.split(|arg| arg == "--new")
+            args[first_profile..]
+                .split(|arg| arg == "--new")
                 .find(|block| block.get(..header.len()).is_some_and(|args| args == header))
                 .map(|block| &block[header.len()..])
         };
-        let (tcp, udp) = if name.ends_with("1.10.3 (game filter)") {
+        let (tcp, udp) = if matches!(name, "general ALT14" | "general FAKE TLS AUTO ALT4") {
+            let tcp = find(&[
+                &format!("--name={name} TCP"),
+                "--filter-tcp=80,443",
+                "--hostlist=lists/list-general.txt",
+            ])?;
+            let udp = find(&[
+                &format!("--name={name} QUIC"),
+                "--filter-udp=443",
+                "--hostlist=lists/list-general.txt",
+            ])?;
+            (tcp, udp)
+        } else if name.ends_with("1.10.3 (game filter)") {
             let tcp = find(&[
                 "--name=General list TCP",
                 "--filter-tcp=80,443",
@@ -141,7 +174,13 @@ impl Strategy {
             .ok_or_else(|| format!("Пресет «{name}» не поддерживает выбор стратегии для сайтов"))
     }
 
-    pub(super) fn render(&self, index: usize, site: Option<&CustomSite>) -> String {
+    pub(super) fn render(&self, index: usize, scope: Scope<'_>) -> String {
+        let host_filter = match scope {
+            Scope::Site(site) => Some(format!("--hostlist-domains={}", site.domains.join(","))),
+            Scope::System { excluded_domains } => (!excluded_domains.is_empty()).then(|| {
+                format!("--hostlist-exclude-domains={}", excluded_domains.join(","))
+            }),
+        };
         let mut args = vec![
             "--lua-init=@lua/zapret-lib.lua".to_string(),
             "--lua-init=@lua/zapret-antidpi.lua".to_string(),
@@ -158,10 +197,12 @@ impl Strategy {
             ("tls_max", "tls_clienthello_max_ru.bin"),
             ("tls_4pda", "tls_clienthello_4pda_to.bin"),
             ("tls_sochi", "tls_clienthello_sochi_park.bin"),
+            ("tls_sferum", "tls_clienthello_www_sferum_ru.bin"),
+            ("quic_google_alt", "quic_initial_google_com.bin"),
             ("stun_pat", "stun.bin"),
             ("stun2", "stun2.bin"),
         ] {
-            if self.tls.contains(blob) || self.http.contains(blob) {
+            if self.tls.contains(blob) || self.http.contains(blob) || self.quic.contains(blob) {
                 args.push(format!("--blob={blob}:@bin/{file}"));
             }
         }
@@ -176,8 +217,8 @@ impl Strategy {
             args.push(format!("--name=prime-web-{index}-{protocol}"));
             args.push(ports.to_string());
             args.push(format!("--filter-l7={protocol}"));
-            if let Some(site) = site {
-                args.push(format!("--hostlist-domains={}", site.domains.join(",")));
+            if let Some(filter) = &host_filter {
+                args.push(filter.clone());
             }
             args.push(actions.clone());
         }
@@ -279,11 +320,17 @@ fn branch(block: &[String], payload: &str) -> Option<String> {
 
 fn allowed_action(action: &str, udp: bool) -> bool {
     if udp {
-        return matches!(action, "fake:blob=quic_google:repeats=6" | "fake:blob=quic_google:repeats=11");
+        return matches!(action,
+            "fake:blob=quic_google:repeats=6"
+            | "fake:blob=quic_google:repeats=11"
+            | "fake:blob=quic_google_alt:repeats=1"
+            | "udplen:increment=32:min=1200:max=1300"
+        );
     }
     matches!(action,
         "fake:blob=tls_google:repeats=6:tcp_ts=-600000"
         | "fake:blob=0x00000000:repeats=11:tcp_ack=-66000:tcp_ts_up"
+        | "fake:blob=0x00000000:tcp_seq=-10000:tcp_ack=-66000:repeats=11"
         | "fake:blob=0x00000000:tcp_seq=-10000:tcp_ack=-66000:tcp_ts_up:repeats=11"
         | "fake:blob=0x00000000:tcp_seq=-10000:repeats=11"
         | "fake:blob=fake_default_tls:tcp_seq=-10000:repeats=11:tls_mod=rnd,dupsid,sni=www.google.com"
@@ -298,11 +345,13 @@ fn allowed_action(action: &str, udp: bool) -> bool {
         | "fake:blob=fake_default_tls:tls_mod=rnd,dupsid,sni=www.google.com:repeats=8:tcp_seq=2"
         | "fake:blob=fake_default_tls:tls_mod=rnd,dupsid,sni=www.google.com:repeats=8:tcp_ts=-600000"
         | "fake:blob=fake_default_tls:tls_mod=rnd,dupsid,sni=www.google.com:tcp_ack=-66000:repeats=11"
+        | "fake:blob=fake_default_tls:tls_mod=rnd,dupsid,sni=www.google.com:tcp_seq=-10000:tcp_ack=-66000:repeats=11"
         | "fake:blob=fake_default_tls:tls_mod=rnd,dupsid,sni=www.google.com:tcp_seq=-10000:tcp_ack=-66000:tcp_ts_up:repeats=11"
         | "fake:blob=fake_default_tls:tls_mod=rnd,dupsid,sni=www.google.com:tcp_seq=10000000:tcp_ack=-66000:tcp_ts_up:repeats=8"
         | "fake:blob=fake_default_tls:tls_mod=rnd,dupsid,sni=www.google.com:tcp_seq=2:tcp_ack=-66000:tcp_ts_up:repeats=8"
         | "fake:blob=fake_default_tls:tls_mod=rnd,dupsid,sni=www.google.com:tcp_ts=-600000:tcp_ts_up:repeats=8"
         | "fake:blob=fake_default_tls:tls_mod=rnd,dupsid,sni=ya.ru:tcp_ts=-600000:tcp_ts_up"
+        | "fake:blob=stun2:tcp_seq=-10000:tcp_ack=-66000:repeats=3"
         | "fake:blob=stun2:tcp_seq=2:tcp_ack=-66000:tcp_ts_up:repeats=6"
         | "fake:blob=stun2:tcp_ts=-600000:tcp_ts_up:repeats=5"
         | "fake:blob=stun2:tcp_ts=-600000:tcp_ts_up:repeats=6"
@@ -340,6 +389,8 @@ fn allowed_action(action: &str, udp: bool) -> bool {
         | "fake:blob=tls_max:tcp_seq=2:repeats=6"
         | "fake:blob=tls_max:tcp_seq=2:repeats=8"
         | "fake:blob=tls_max:tcp_ts=-600000"
+        | "fake:blob=tls_sferum:tcp_seq=-10000:tcp_ack=-66000:repeats=11"
+        | "fake:blob=tls_sochi:tcp_seq=-10000:tcp_ack=-66000:repeats=6"
         | "fake:blob=tls_sochi:tcp_ts=-600000:tcp_ts_up:repeats=5"
         | "fakedsplit:pattern=0x00:tcp_ts=-600000:repeats=6"
         | "fakedsplit:pos=1:tcp_seq=2:repeats=8"
@@ -352,6 +403,7 @@ fn allowed_action(action: &str, udp: bool) -> bool {
         | "hostfakesplit:host=ozon.ru:tcp_ts=-600000:tcp_ts_up:tcp_md5:repeats=4"
         | "hostfakesplit:host=ya.ru:nofake2:tcp_ts=-600000:tcp_ts_up"
         | "hostfakesplit:host=ya.ru:tcp_ts=-600000:nofake2"
+        | "multidisorder:pos=1,midsld"
         | "multidisorder:pos=1,midsld:tcp_ack=-66000:repeats=11"
         | "multidisorder:pos=2"
         | "multidisorder_legacy:pos=1,midsld"

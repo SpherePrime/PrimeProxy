@@ -69,6 +69,7 @@ export function App() {
   }), []);
 
   useEffect(() => {
+    if (settingsBridge().backgroundStarted) return;
     let active = true;
     settingsBridge()
       .get()
@@ -82,7 +83,9 @@ export function App() {
           try {
             const status = await fetchTgProxy();
             if (active && !status.running) {
-              await startTgProxy(status.host || "127.0.0.1", status.port || 1443, status.domain || "");
+              const host = status.host || "127.0.0.1";
+              if (host !== "127.0.0.1" && host !== "::1") throw new Error("Автозапуск доступен только на локальном адресе.");
+              await startTgProxy(host, status.port || 1443, status.domain || "");
             }
           } catch (e) {
             if (active) reportFailure("Автозапуск прокси Telegram", e);

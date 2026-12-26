@@ -37,5 +37,16 @@ test("Existing task follows minimized setting", () => {
   const result = commitSettings({ ...initial, autostart: true }, { startMinimized: true },
     () => true, (...args) => { calls.push(args); return true; });
   assert.equal(result.ok, true);
-  assert.deepEqual(calls, [[true, true]]);
+  assert.deepEqual(calls, [[true, true, false]]);
+});
+
+test("Tray-only Telegram uses limited rights and enabling DPI or WARP updates task privileges", () => {
+  const calls = [];
+  let settings = { autostart: false, startMinimized: true, autoTelegram: true };
+  for (const patch of [{ autostart: true }, { autoBypass: true }, { autoBypass: false }, { autoWarp: true }]) {
+    const result = commitSettings(settings, patch, () => true, (...args) => { calls.push(args); return true; });
+    assert.equal(result.ok, true);
+    settings = result.settings;
+  }
+  assert.deepEqual(calls, [[true, true, false], [true, true, true], [true, true, false], [true, true, true]]);
 });

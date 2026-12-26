@@ -26,6 +26,7 @@ import {
   ExcludedApp,
   GAME_TARGETS,
   getWarpDomainsForTargets,
+  getWarpProcessesForTargets,
   groupMatches,
   isEnabled,
   isGameTarget,
@@ -45,6 +46,7 @@ import {
   saveExcludeGames,
   saveProfileMode,
   selectStrategies,
+  systemExclusions,
   targetProbe,
 } from "./presetCatalog";
 import {
@@ -179,11 +181,12 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
   const effectiveExcludedTargetSet = useMemo(() => {
     const set = new Set<string>(excludedTargets);
     for (const app of excludedApps) {
-      const mapped = mapExeToCatalogTarget(app.name);
+      const mapped = mapExeToCatalogTarget(app.name, customServices);
       if (mapped) set.add(mapped);
     }
     return set;
-  }, [excludedTargets, excludedApps]);
+  }, [excludedTargets, excludedApps, customServices]);
+  const excludedDomains = systemExclusions(effectiveExcludedTargetSet, excludeGames, customServices);
 
   const avoidGamePorts = useMemo(
     () => excludeGames || excludedApps.some((app) => Boolean(app.is_game)),
@@ -259,7 +262,9 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
         const domains = new Set(tunnel.domains);
         const targets = warpFallbackTargets.filter((target) => {
           const required = getWarpDomainsForTargets([target], customServices);
-          return tunnel.running && tunnel.mode === "split" && required.length && required.every((domain) => domains.has(domain));
+          const processes = getWarpProcessesForTargets([target], customServices);
+          return tunnel.running && tunnel.mode === "split" && required.length && required.every((domain) => domains.has(domain)) &&
+            processes.every(name => tunnel.included_processes?.includes(name));
         });
         if (targets.length !== warpFallbackTargets.length) rememberWarpTargets(targets);
       } catch (error) {
@@ -280,12 +285,14 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
       await startWarpTunnel({
         mode: "split",
         domains,
+        included_processes: getWarpProcessesForTargets(targets, customServices),
+        game_filter: excludeGames,
         excluded_processes: excludedApps.map((app) => app.name).filter(Boolean),
         proxy_port: 40000,
       });
     }
     rememberWarpTargets(targets);
-  }, [customServices, excludedApps, rememberWarpTargets]);
+  }, [customServices, excludedApps, excludeGames, rememberWarpTargets]);
 
   const toggleAutoWarpFallback = useCallback(() => {
     setAutoWarpFallback((prev) => {
@@ -375,14 +382,14 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
         const exists = prev.includes(target);
         const next = exists ? prev.filter((item) => item !== target) : [...prev, target];
         saveExcludedTargets(next);
-        if (!exists) {
+        if (!exists && effectiveMode !== "system") {
           disableExcludedTargetInMap(target);
         }
         return next;
       });
       setLastFullTuneTime(null);
     },
-    [disableExcludedTargetInMap],
+    [disableExcludedTargetInMap, effectiveMode],
   );
 
   const toggleExcludedApp = useCallback(
@@ -395,8 +402,8 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
           ? prev.filter((item) => item.name.toLowerCase() !== normalized)
           : [...prev, { name: app.name.trim(), title: app.title, is_game: app.is_game }];
         saveExcludedApps(next);
-        if (!exists) {
-          const mapped = mapExeToCatalogTarget(app.name);
+        if (!exists && effectiveMode !== "system") {
+          const mapped = mapExeToCatalogTarget(app.name, customServices);
           if (mapped) {
             disableExcludedTargetInMap(mapped);
           }
@@ -406,7 +413,7 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
       });
       setLastFullTuneTime(null);
     },
-    [disableExcludedTargetInMap],
+    [disableExcludedTargetInMap, effectiveMode, customServices],
   );
 
   const clearExclusions = useCallback(() => {
@@ -430,7 +437,7 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
         const exGames = Boolean(s.excludeGames);
         setExcludeGames(exGames);
         saveExcludeGames(exGames);
-        if (exGames) {
+        if (exGames && profileMode !== "system") {
           disableGameTargetsInMap(false);
           setRankingVersion((v) => v + 1);
         }
@@ -449,8 +456,8 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
         const exGames = Boolean(detail.excludeGames);
         setExcludeGames(exGames);
         saveExcludeGames(exGames);
-        if (exGames) {
-          disableGameTargetsInMap(profileMode !== "system");
+        if (exGames && profileMode !== "system") {
+          disableGameTargetsInMap(true);
         }
         setRankingVersion((v) => v + 1);
         setLastFullTuneTime(null);
@@ -899,6 +906,14 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
     }
   }
 
+  async function rememberLaunch(current: WsStatus) {
+    try {
+      await settingsBridge().rememberBypass?.(current.running ? current.pid : null);
+    } catch (e) {
+      setError(`Не удалось сохранить запуск в фоне: ${(e as Error).message}`);
+    }
+  }
+
   async function startSelection(selection: WsSelection) {
     const port = Math.floor(Number(qnum));
     if (!Number.isFinite(port) || port <= 0 || port > 65535) {
@@ -919,6 +934,7 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
       const current = await fetchWsStatus();
       setStatus(current);
       if (!current.running || current.pid !== started.pid) throw new Error("Движок завершился или сменился после запуска. Проверьте журнал.");
+      await rememberLaunch(current);
       return true;
     } catch (e) {
       const err = e as WsStartError;
@@ -983,7 +999,7 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
     if (profileMode === "system") {
       if (!systemStrategy) return setError("Выберите доступную стратегию для всей системы.");
       chooseStrategy(systemStrategy);
-      await startSelection({ names: [systemStrategy], system_wide: true });
+      await startSelection({ names: [systemStrategy], system_wide: true, excluded_domains: excludedDomains });
       return;
     }
     const activeGroups = specificGroups
@@ -1323,6 +1339,7 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
           );
         }
 
+        await rememberLaunch(current);
         trialPid = undefined;
         removedInitial = false;
         if (markFullTune) {
@@ -1424,6 +1441,7 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
       }
       if (picked.length === 0) {
         if (warpFallbackTargets.length) await applyWarpTargets([]);
+        await rememberLaunch(await fetchWsStatus());
         removedInitial = false;
         setLastFullTuneTime(Date.now());
         setAutoNote(
@@ -1582,9 +1600,10 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
         setPrivilege(prev => prev && { ...prev, granted: true, needs_prompt: false });
       }
       controller.signal.throwIfAborted();
-      const session = { status, port, gameFilter: avoidGamePorts, mode };
+      const session = { status, port, gameFilter: avoidGamePorts, mode, excludedDomains };
       if (winner) {
-        await applyStrategy(winner, session);
+        const applied = await applyStrategy(winner, session);
+        if (applied) await rememberLaunch(applied);
         chooseStrategy(winner);
         chooseProfileMode("system");
       } else {
@@ -1622,6 +1641,7 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
     strategyError,
     runStrategyCheck,
     cancelStrategyCheck,
+    excludedDomains,
     systemStrategy,
     chooseStrategy,
     specificGroups,

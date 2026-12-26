@@ -11,7 +11,7 @@ export function TelegramHero({ model }: { model: TgModel }) {
       <PowerButton
         on={running}
         busy={busy}
-        disabled={!status}
+        disabled={!status || model.opening}
         label={busy ? "подождите" : running ? "остановить" : "запустить"}
         onClick={() => void (running ? model.disconnect() : model.connect())}
       />
@@ -33,7 +33,7 @@ export function TelegramHero({ model }: { model: TgModel }) {
       <div className="hero__side">
         <div className="tg-link">
           <span className="field__label">Telegram Desktop</span>
-          <button type="button" className="btn btn--accent btn--block" disabled={busy || !status} onClick={() => void model.connect(true)}>
+          <button type="button" className="btn btn--accent btn--block" disabled={busy || model.opening || !status} aria-busy={model.opening} onClick={() => void model.connect(true)}>
             <IconSend size={16} />{running ? "Открыть в Telegram" : "Запустить и открыть"}
           </button>
           <button type="button" className="btn btn--outline btn--block" disabled={busy || !model.link} onClick={() => void model.copy(model.link, "Ссылка")}>

@@ -52,4 +52,35 @@ async function waitForCore(base, child, binary) {
   }
 }
 
-module.exports = { tokenIsElevated, elevationArgs, checkHealth, waitForCore };
+function launchSnapshot(status, pid) {
+  if (!status.running || !Number.isInteger(pid) || status.pid !== pid) {
+    throw new Error("Состояние обхода изменилось. Повторите запуск.");
+  }
+  const { names, custom_sites, excluded_domains, system_wide, hostlist_mode, qnum, game_filter } = status;
+  if (!names?.length && !custom_sites?.length) throw new Error("Нет активных профилей обхода.");
+  return { names, custom_sites, excluded_domains, system_wide, hostlist_mode, qnum, game_filter };
+}
+
+async function resumeBypass(request, selection) {
+  if (!selection) throw new Error("Для запуска в фоне сначала включите обход в PrimeBypass.");
+  const state = await request("/api/ws/status");
+  if (state.running) return;
+  const started = await request("/api/ws/start", selection);
+  const current = await request("/api/ws/status");
+  if (!started.ok || !current.running || !started.pid || current.pid !== started.pid) {
+    throw new Error("Не удалось восстановить обход. Проверьте журнал.");
+  }
+}
+
+async function ensureTelegramProxy(request, localOnly = false) {
+  const proxy = await request("/api/tg/proxy");
+  if (proxy.running) return proxy;
+  if (localOnly && proxy.host !== "127.0.0.1" && proxy.host !== "::1") {
+    throw new Error("В фоне Telegram можно запускать только на локальном адресе.");
+  }
+  const result = await request("/api/tg/proxy/start", { host: proxy.host, port: proxy.port, domain: proxy.domain || "" });
+  if (!result.running || !result.ok) throw new Error(result.error || "Прокси Telegram не запустился");
+  return result;
+}
+
+module.exports = { tokenIsElevated, elevationArgs, checkHealth, waitForCore, launchSnapshot, resumeBypass, ensureTelegramProxy };

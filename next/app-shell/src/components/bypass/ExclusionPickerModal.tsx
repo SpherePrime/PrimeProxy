@@ -16,6 +16,7 @@ import {
   IconShieldCheck,
   IconTrash,
 } from "../Icons";
+import type { CustomService } from "./customServices";
 import { ExcludedApp, isGameTarget, mapExeToCatalogTarget } from "./presetCatalog";
 import "../../styles/components/settings.css";
 
@@ -26,6 +27,8 @@ interface ExclusionPickerModalProps {
   onClose: () => void;
   excludedTargets: string[];
   excludedApps: ExcludedApp[];
+  system: boolean;
+  sites: CustomService[];
   catalogTargets: string[];
   onToggleTarget: (target: string) => void;
   onToggleApp: (app: ExcludedApp) => void;
@@ -37,6 +40,8 @@ export function ExclusionPickerModal({
   onClose,
   excludedTargets,
   excludedApps,
+  system,
+  sites,
   catalogTargets,
   onToggleTarget,
   onToggleApp,
@@ -76,9 +81,10 @@ export function ExclusionPickerModal({
 
   useEffect(() => {
     if (!isOpen) return;
+    setTab(system ? "catalog" : "running");
     setQuery("");
     void loadSystemLists();
-  }, [isOpen, loadSystemLists]);
+  }, [isOpen, loadSystemLists, system]);
 
   const excludedAppNames = useMemo(
     () => new Set(excludedApps.map((app) => app.name.toLowerCase())),
@@ -120,7 +126,7 @@ export function ExclusionPickerModal({
   const totalExcluded = excludedTargets.length + excludedApps.length;
 
   return createPortal(
-    <div className="modal-backdrop" onClick={onClose} role="dialog" aria-modal="true" aria-label="Исключения автоподбора">
+    <div className="modal-backdrop" onClick={onClose} role="dialog" aria-modal="true" aria-label="Исключения">
       <div
         className="modal-dialog exclusion-modal"
         onClick={(event) => event.stopPropagation()}
@@ -138,7 +144,7 @@ export function ExclusionPickerModal({
 
         <div className="modal-body" style={{ gap: 16 }}>
           <p className="exclusion-modal__lead">
-            Выбранные игры, процессы и сервисы полностью пропускаются при автоподборе и никогда не включаются в обход, даже если заблокированы.
+            {system ? "Исключаются домены сервиса во всех приложениях, а не сам процесс. Для неизвестных приложений добавьте домены в «Мои сайты»." : "Автоподбор пропускает выбранные сервисы. Исключения процессов действуют в резервном туннеле WARP."}
           </p>
 
           <div className="exclusion-modal__tabs">
@@ -184,7 +190,7 @@ export function ExclusionPickerModal({
                 className="input"
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
-                placeholder="Поиск по процессу, названию или сервису…"
+                placeholder="Процесс или сервис…"
                 aria-label="Поиск исключений"
               />
               {query && (
@@ -239,7 +245,7 @@ export function ExclusionPickerModal({
                 ) : (
                   filteredRunning.map((app) => {
                     const isExcluded = excludedAppNames.has(app.name.toLowerCase());
-                    const mappedTarget = mapExeToCatalogTarget(app.name);
+                    const mappedTarget = mapExeToCatalogTarget(app.name, sites);
                     return (
                       <div
                         key={`${app.name}-${app.pid}`}
@@ -261,6 +267,7 @@ export function ExclusionPickerModal({
                         <button
                           type="button"
                           className={`btn btn--xs ${isExcluded ? "btn--accent" : "btn--outline"}`}
+                          disabled={system && !mappedTarget && !isExcluded}
                           onClick={() =>
                             onToggleApp({
                               name: app.name,
@@ -270,7 +277,7 @@ export function ExclusionPickerModal({
                           }
                         >
                           {isExcluded ? <IconCheck size={12} /> : null}
-                          <span>{isExcluded ? "Исключён" : "Исключить"}</span>
+                          <span>{isExcluded ? "Исключён" : system && !mappedTarget ? "Нет доменов" : "Исключить"}</span>
                         </button>
                       </div>
                     );
@@ -292,6 +299,7 @@ export function ExclusionPickerModal({
                 ) : (
                   filteredInstalled.map((game) => {
                     const appName = game.exe_hint || game.name;
+                    const mappedTarget = mapExeToCatalogTarget(appName, sites);
                     const isExcluded = excludedAppNames.has(appName.toLowerCase());
                     return (
                       <div
@@ -313,6 +321,7 @@ export function ExclusionPickerModal({
                         <button
                           type="button"
                           className={`btn btn--xs ${isExcluded ? "btn--accent" : "btn--outline"}`}
+                          disabled={system && !mappedTarget && !isExcluded}
                           onClick={() =>
                             onToggleApp({
                               name: appName,
@@ -322,7 +331,7 @@ export function ExclusionPickerModal({
                           }
                         >
                           {isExcluded ? <IconCheck size={12} /> : null}
-                          <span>{isExcluded ? "Исключён" : "Исключить"}</span>
+                          <span>{isExcluded ? "Исключён" : system && !mappedTarget ? "Нет доменов" : "Исключить"}</span>
                         </button>
                       </div>
                     );

@@ -37,7 +37,7 @@ use serde_json::{json, Value};
 
 mod strategy;
 
-use self::strategy::{CustomSite, Strategy};
+use self::strategy::{normalize_exclusions, CustomSite, Scope, Strategy};
 use crate::App;
 
 const ENGINE_NAME: &str = if cfg!(windows) { "winws2" } else { "nfqws2" };
@@ -752,6 +752,7 @@ struct Running {
     names: Vec<String>,
     system_wide: bool,
     custom_sites: Vec<CustomSite>,
+    excluded_domains: Vec<String>,
     hostlist_mode: String,
     game_filter: bool,
     qnum: u32,
@@ -992,6 +993,9 @@ pub struct StartRequest {
     pub system_wide: bool,
     #[serde(default)]
     pub custom_sites: Vec<CustomSite>,
+    /// Суффиксы доменов, исключаемые только в общесистемном режиме.
+    #[serde(default)]
+    pub excluded_domains: Vec<String>,
     /// Номер очереди netfilter.
     #[serde(default = "default_qnum")]
     pub qnum: u32,
@@ -1325,13 +1329,21 @@ fn start_sync(state: &WsState, mut request: StartRequest) -> Result<Value, (Stat
         Strategy::load(&state.inner.resources_dir, name)
             .map_err(|error| ws_error(StatusCode::BAD_REQUEST, error))
     };
-    if request.system_wide {
-        prepared.push(load_strategy(&names[0])?.render(0, None));
-    }
+    let excluded_domains = if request.system_wide {
+        let domains = normalize_exclusions(&request.excluded_domains)
+            .map_err(|error| ws_error(StatusCode::BAD_REQUEST, error))?;
+        prepared.push(load_strategy(&names[0])?.render(
+            0,
+            Scope::System { excluded_domains: &domains },
+        ));
+        domains
+    } else {
+        Vec::new()
+    };
     for (index, site) in request.custom_sites.iter_mut().enumerate() {
         site.normalize()
             .map_err(|error| ws_error(StatusCode::BAD_REQUEST, error))?;
-        prepared.push(load_strategy(&site.name)?.render(index, Some(site)));
+        prepared.push(load_strategy(&site.name)?.render(index, Scope::Site(site)));
     }
 
     state
@@ -1489,13 +1501,14 @@ fn start_sync(state: &WsState, mut request: StartRequest) -> Result<Value, (Stat
         names: names.clone(),
         system_wide: request.system_wide,
         custom_sites: request.custom_sites,
+        excluded_domains: excluded_domains.clone(),
         hostlist_mode: request.hostlist_mode.trim().to_ascii_lowercase(),
         game_filter: request.game_filter.unwrap_or(false),
         qnum: request.qnum,
         pid: Some(pid),
         pidfile: plan.pidfile,
     });
-    Ok(json!({ "ok": true, "pid": pid, "names": names }))
+    Ok(json!({ "ok": true, "pid": pid, "names": names, "excluded_domains": excluded_domains }))
 }
 
 fn preset_label(names: &[String], sites: &[CustomSite]) -> String {
@@ -1622,6 +1635,7 @@ pub async fn status(State(state): State<WsState>) -> Json<Value> {
         "names": running.map(|r| &r.names),
         "system_wide": running.is_some_and(|r| r.system_wide),
         "custom_sites": running.map(|r| r.custom_sites.as_slice()).unwrap_or_default(),
+        "excluded_domains": running.map(|r| r.excluded_domains.as_slice()).unwrap_or_default(),
         "hostlist_mode": running.map_or("none", |r| r.hostlist_mode.as_str()),
         "game_filter": running.is_some_and(|r| r.game_filter),
         "qnum": running.map(|r| r.qnum),
@@ -2982,9 +2996,10 @@ mod tests {
             assert_eq!(status["system_wide"], true);
             assert_eq!(status["game_filter"], true);
             assert_eq!(status["custom_sites"], json!([]));
+            assert_eq!(status["excluded_domains"], json!([]));
         }
-        assert_eq!(variants.len(), 54, "{names:?}");
-        for number in 1..=13 {
+        assert_eq!(variants.len(), 56, "{names:?}");
+        for number in 1..=14 {
             let family = format!("general ALT{number}");
             assert!(names.iter().any(|name| {
                 *name == family || name.starts_with(&format!("{family} "))
@@ -2995,7 +3010,7 @@ mod tests {
             "general ALT9 1.9.5", "general EXP 1.10.3 (game filter)", "general SIMPLE FAKE",
             "general SIMPLE FAKE ALT", "general SIMPLE FAKE ALT2", "general FAKE TLS AUTO",
             "general FAKE TLS AUTO v2", "general FAKE TLS AUTO ALT", "general FAKE TLS AUTO ALT2",
-            "general FAKE TLS AUTO ALT3", "slow split", "slow disorder",
+            "general FAKE TLS AUTO ALT3", "general FAKE TLS AUTO ALT4", "slow split", "slow disorder",
         ] {
             assert!(names.contains(name), "{name}");
         }
@@ -3004,6 +3019,59 @@ mod tests {
             "general ALT12 1.9.9 (game filter)", "general EXP 1.10.0 (game filter)",
         ] {
             assert!(!names.contains(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn alt14_and_auto_alt4_keep_distinct_actions_and_bundled_templates() {
+        let resources = repo_resources();
+        let render = |name: &str| {
+            Strategy::load(&resources, name)
+                .unwrap()
+                .render(0, Scope::System { excluded_domains: &[] })
+        };
+        let alt14 = render("general ALT14");
+        let auto4 = render("general FAKE TLS AUTO ALT4");
+        let actions = |config: &str| {
+            config
+                .split("\n--new\n")
+                .map(|block| {
+                    block.lines()
+                        .filter_map(|line| line.strip_prefix("--lua-desync="))
+                        .map(str::to_string)
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>()
+        };
+        let alt = actions(&alt14);
+        assert_eq!(alt[0], [
+            "fake:blob=stun2:tcp_seq=-10000:tcp_ack=-66000:repeats=3",
+            "fake:blob=tls_sochi:tcp_seq=-10000:tcp_ack=-66000:repeats=6",
+            "multidisorder:pos=1,midsld",
+        ]);
+        assert_eq!(alt[1], alt[0]);
+        assert_eq!(alt[2], [
+            "fake:blob=quic_google:repeats=6",
+            "fake:blob=quic_google_alt:repeats=1",
+            "udplen:increment=32:min=1200:max=1300",
+        ]);
+        assert!(alt14.contains("--blob=quic_google_alt:@bin/quic_initial_google_com.bin"));
+        let auto = actions(&auto4);
+        assert_eq!(auto[0], [
+            "fake:blob=tls_sferum:tcp_seq=-10000:tcp_ack=-66000:repeats=11",
+            "multidisorder:pos=1,midsld",
+        ]);
+        assert_eq!(auto[1], [
+            "fake:blob=0x00000000:tcp_seq=-10000:tcp_ack=-66000:repeats=11",
+            "fake:blob=fake_default_tls:tls_mod=rnd,dupsid,sni=www.google.com:tcp_seq=-10000:tcp_ack=-66000:repeats=11",
+            "multidisorder:pos=1,midsld",
+        ]);
+        assert_eq!(auto[2], ["fake:blob=quic_google:repeats=11"]);
+        assert!(auto4.contains("--blob=tls_sferum:@bin/tls_clienthello_www_sferum_ru.bin"));
+        for entry in list_presets(&presets_dir(&resources)).iter().filter(|p| p.strategy) {
+            let candidate = actions(&render(&entry.name));
+            assert_eq!(candidate == alt, entry.name == "general ALT14", "{}", entry.name);
+            assert_eq!(candidate == auto, entry.name == "general FAKE TLS AUTO ALT4", "{}", entry.name);
         }
     }
 
@@ -3020,7 +3088,7 @@ mod tests {
         };
         for entry in list_presets(&presets_dir(&resources)).iter().filter(|p| p.strategy) {
             let strategy = Strategy::load(&resources, &entry.name).unwrap();
-            let rendered = strategy.render(1, Some(&site));
+            let rendered = strategy.render(1, Scope::Site(&site));
             let args = apply_game_filter_to_args(&launch_args_from_preset_text(&rendered));
             assert_eq!(args.iter().filter(|arg| *arg == "--new").count(), 2);
             for block in args.split(|arg| arg == "--new") {
@@ -3028,6 +3096,61 @@ mod tests {
                 assert!(block.iter().any(|arg| arg.starts_with("--lua-desync=")));
             }
         }
+    }
+
+    #[tokio::test]
+    async fn system_exclusions_cover_each_protocol_and_round_trip_in_status() {
+        let executor = FakeExecutor::new();
+        let router = crate::router(app_with(&executor, &repo_resources()));
+        let request = json!({
+            "system_wide": true,
+            "names": ["general ALT13 1.10.3 (game filter)"],
+            "game_filter": true,
+            "excluded_domains": [" SteamPowered.COM. ", "steampowered.com", "SteamCommunity.com"]
+        });
+        let expected = json!(["steampowered.com", "steamcommunity.com"]);
+        let (code, body) = post_json(router.clone(), "/api/ws/start", &request.to_string()).await;
+        assert_eq!(code, StatusCode::OK, "{body}");
+        assert_eq!(body["excluded_domains"], expected);
+        let text = launched_config(&executor);
+        let blocks = text.split("\n--new\n").collect::<Vec<_>>();
+        assert_eq!(blocks.len(), 3);
+        for block in blocks {
+            assert_eq!(block.matches("--hostlist").count(), 1);
+            assert!(block.contains("--hostlist-exclude-domains=steampowered.com,steamcommunity.com\n"));
+            assert!(block.contains("--lua-desync="));
+        }
+        let (_, status) = get(router.clone(), "/api/ws/status").await;
+        assert_eq!(status["excluded_domains"], expected);
+        post_json(router.clone(), "/api/ws/stop", "").await;
+        let (_, stopped) = get(router, "/api/ws/status").await;
+        assert_eq!(stopped["excluded_domains"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn invalid_system_exclusions_fail_before_dry_run() {
+        let executor = FakeExecutor::new();
+        let router = crate::router(app_with(&executor, &repo_resources()));
+        for domains in [
+            json!(["example.org", ""]),
+            json!(["example.org\n--new"]),
+            json!(["ok.org,another.org"]),
+            json!(["*.example.org"]),
+            json!(["https://example.org"]),
+            json!(["192.0.2.1"]),
+            json!(["пример.рф"]),
+            json!(vec!["example.org"; 257]),
+        ] {
+            let request = json!({
+                "system_wide": true,
+                "names": ["general ALT"],
+                "excluded_domains": domains,
+            });
+            let (code, body) = post_json(router.clone(), "/api/ws/start", &request.to_string()).await;
+            assert_eq!(code, StatusCode::BAD_REQUEST, "{body}");
+        }
+        assert!(executor.dry_runs.lock().unwrap().is_empty());
+        assert!(executor.daemon_calls.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -3042,12 +3165,15 @@ mod tests {
             ]);
             let request = json!({
                 "names": regular, "custom_sites": sites, "game_filter": true,
+                "excluded_domains": ["example.com"],
                 "hostlist_mode":"autohostlist", "qnum": 312
             });
             let (code, body) = post_json(router.clone(), "/api/ws/start", &request.to_string()).await;
             assert_eq!(code, StatusCode::OK, "{body}");
             assert_eq!(body["names"], regular);
+            assert_eq!(body["excluded_domains"], json!([]));
             let text = launched_config(&executor);
+            assert!(!text.contains("--hostlist-exclude-domains=example.com"));
             let blocks = text.split("\n--new\n").collect::<Vec<_>>();
             let mut names = std::collections::HashSet::new();
             for (index, domains) in ["example.com,steam.example", "test.example", "xn--e1afmkfd.xn--p1ai"].iter().enumerate() {
@@ -3076,6 +3202,7 @@ mod tests {
             let mut expected = sites.clone();
             expected[0]["domains"] = json!(["example.com", "steam.example"]);
             assert_eq!(status["custom_sites"], expected);
+            assert_eq!(status["excluded_domains"], json!([]));
             assert_eq!(status["names"], regular);
             assert_eq!(status["system_wide"], false);
             assert_eq!(status["hostlist_mode"], "autohostlist");
@@ -3715,6 +3842,7 @@ mod tests {
             game_filter: None,
             system_wide: false,
             custom_sites: Vec::new(),
+            excluded_domains: Vec::new(),
         };
         assert_eq!(resolve_names(&legacy).unwrap(), vec!["Solo"]);
 
@@ -3726,6 +3854,7 @@ mod tests {
             game_filter: None,
             system_wide: false,
             custom_sites: Vec::new(),
+            excluded_domains: Vec::new(),
         };
         assert_eq!(resolve_names(&multiple).unwrap(), vec!["A", "B"]);
 
@@ -3738,6 +3867,7 @@ mod tests {
             game_filter: None,
             system_wide: false,
             custom_sites: Vec::new(),
+            excluded_domains: Vec::new(),
         };
         assert_eq!(resolve_names(&both).unwrap(), vec!["A"]);
 
@@ -3749,6 +3879,7 @@ mod tests {
             game_filter: None,
             system_wide: false,
             custom_sites: Vec::new(),
+            excluded_domains: Vec::new(),
         };
         assert!(resolve_names(&empty).is_err());
 
@@ -3762,6 +3893,7 @@ mod tests {
             game_filter: None,
             system_wide: false,
             custom_sites: Vec::new(),
+            excluded_domains: Vec::new(),
         };
         assert_eq!(resolve_names(&nine).unwrap().len(), 9);
 
@@ -3774,6 +3906,7 @@ mod tests {
             game_filter: None,
             system_wide: false,
             custom_sites: Vec::new(),
+            excluded_domains: Vec::new(),
         };
         assert!(resolve_names(&too_many).is_err());
     }

@@ -38,6 +38,8 @@ contextBridge.exposeInMainWorld("electronAPI", {
     reveal: (target) => ipcRenderer.invoke("files:reveal", target),
   },
   settings: {
+    backgroundStarted: process.argv.includes("--pb-background-started"),
+    rememberBypass: (pid) => ipcRenderer.invoke("settings:remember-bypass", pid),
     get: () => ipcRenderer.invoke("settings:get"),
     save: (patch) => ipcRenderer.invoke("settings:save", patch),
     checkUpdates: () => ipcRenderer.invoke("app:check-updates"),

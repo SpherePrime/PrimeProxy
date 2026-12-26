@@ -41,7 +41,7 @@ export function StrategyPanel({ bypass, domains, onSelected }: StrategyPanelProp
             {report ? <>
               {report.top.length ? (
                 <>
-                  <p className="hint">Доступные сайты и среднее время ответа</p>
+                  <p className="hint">Ответили по HTTPS · среднее время. В рейтинге недоступный сайт стоит 3,5 с.</p>
                   <ol className="strategy-check__list">
                     {report.top.map(({ name, opened, ms }, index) => (
                       <li key={name}>
