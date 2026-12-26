@@ -14,14 +14,15 @@ export function BypassPage({ visible, startRequested, onConsumed }: { visible: b
   return (
     <div className="page">
       <div className="notices">
-        {model.error && <Notice tone="error">{model.error}</Notice>}
+        {model.error && !model.pollError && model.status?.root !== null && <Notice tone="error" actions={
+          <button type="button" className="btn btn--ghost btn--sm" onClick={model.clearError}>Закрыть</button>
+        }>{model.error}</Notice>}
         {model.pollError && <Notice tone="error">{model.pollError}</Notice>}
-        {model.status && !model.status.root && !model.running && !elevationBridge()?.restricted && !model.error && (
-          <Notice tone="hint">
-            {model.isWindows
-              ? "При включении Windows спросит права администратора — они нужны драйверу WinDivert."
-              : "При включении система спросит пароль администратора (polkit)."}
-          </Notice>
+        {model.status?.root === null && (
+          <Notice tone="error">{model.status.privilege_error || "Не удалось определить права ядра."}</Notice>
+        )}
+        {model.isWindows && model.status?.root === false && !model.running && !elevationBridge()?.restricted && !model.error && (
+          <Notice tone="hint">При включении Windows запросит права администратора для драйвера WinDivert.</Notice>
         )}
       </div>
 

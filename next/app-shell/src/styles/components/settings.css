@@ -80,6 +80,10 @@ dialog.modal-backdrop {
   color: var(--text);
 }
 
+.modal-body[hidden] {
+  display: none;
+}
+
 .modal-body {
   padding: 24px;
   flex: 1 1 auto;

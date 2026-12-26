@@ -222,11 +222,11 @@ function AutoSmartCard({
                 Выбранные сервисы:
               </span>
               {blockedTargets.map((group) => {
-                const activeItem = model.getTop5(group.target, group.presets)[0];
+                const activeItem = model.getTop5(group.target, group.presets).find((item) => item.isDefault);
                 return (
                   <span key={group.target} className="chip chip--sm" title={`Лучший профиль: ${activeItem?.name || "Авто"}`}>
                     <ServiceBadge name={group.target} size={20} />
-                    {group.target} {activeItem?.latencyMs ? `· ${activeItem.latencyMs} мс` : ""}
+                    {group.target} {activeItem?.measured ? `· ${activeItem.latencyMs} мс` : ""}
                   </span>
                 );
               })}
@@ -270,8 +270,8 @@ function ProfileGrid({
   onAddCustom: () => void;
   onEditCustom: (service: CustomService) => void;
 }) {
-  const locked = model.running || model.busy || model.autoRunning || Boolean(model.benchmarkingTarget);
-  const actionsLocked = model.busy || model.autoRunning || Boolean(model.benchmarkingTarget);
+  const locked = model.running || model.busy || model.autoRunning || !model.status;
+  const actionsLocked = model.busy || model.autoRunning || !model.status;
   const categories = categorizeProfiles(model.visibleProfiles);
 
   return (
@@ -281,7 +281,6 @@ function ProfileGrid({
           value={model.search}
           onChange={model.setSearch}
           placeholder="Найти сервис по названию или домену…"
-          disabled={locked}
         />
 
         <div className="profiles-toolbar__actions">
@@ -357,6 +356,7 @@ function ProfileGrid({
         </div>
       </div>
 
+      {categories.length === 0 && <EmptyState title="Ничего не найдено">Измените запрос или очистите поиск.</EmptyState>}
       {categories.map((category) => (
         <section key={category.title} className="category">
           <h4 className="category__title">
@@ -375,7 +375,7 @@ function ProfileGrid({
                   enabled={isEnabled(group.target, model.enabledMap)}
                   disabled={locked}
                   gameProtected={model.excludeGames && isGameTarget(group.target)}
-                  actionsDisabled={actionsLocked}
+                  actionsDisabled={actionsLocked || (model.excludeGames && isGameTarget(group.target))}
                   onToggle={model.toggleGroup}
                   top5={model.getTop5(group.target, group.presets)}
                   activePreset={model.chosenFor(group)}

@@ -207,14 +207,14 @@ export async function resolveTargetDns(
  */
 export async function benchmarkAllDnsForDomains(
   domains: string[]
-): Promise<{ bestProvider: DnsProviderId; state: TargetDnsState }> {
+): Promise<{ bestProvider?: DnsProviderId; state: TargetDnsState }> {
   const domain = domains[0] || "cloudflare.com";
   const candidates = DNS_PROVIDERS.filter(
     (p) => p.id !== "auto" && p.id !== "system" && p.id !== "warp" && p.serverIp
   );
 
-  let bestProvider: DnsProviderId = "cloudflare";
-  let minLatency = 99999;
+  let bestProvider: DnsProviderId | undefined;
+  let minLatency = Infinity;
   let resolvedIp: string | undefined;
 
   const probes = await Promise.all(
@@ -247,11 +247,11 @@ export async function benchmarkAllDnsForDomains(
   return {
     bestProvider,
     state: {
-      providerId: bestProvider,
+      providerId: bestProvider ?? "auto",
       lastResolvedIp: resolvedIp,
-      lastLatencyMs: minLatency < 90000 ? minLatency : undefined,
+      lastLatencyMs: bestProvider ? minLatency : undefined,
       lastTested: Date.now(),
-      status: minLatency < 90000 ? (minLatency > 120 ? "slow" : "ok") : "failed",
+      status: !bestProvider ? "failed" : minLatency > 120 ? "slow" : "ok",
     },
   };
 }

@@ -14,7 +14,7 @@ import { NavTabs } from "./components/shell/NavTabs";
 import { PageId } from "./components/shell/pages";
 import { TopBar } from "./components/shell/TopBar";
 import { TelegramPage } from "./components/telegram/TelegramPage";
-import { elevationBridge, settingsBridge } from "./electronBridge";
+import { elevationBridge, requestAdmin, settingsBridge } from "./electronBridge";
 import { useEngineStatus } from "./hooks/useEngineStatus";
 
 export function App() {
@@ -24,6 +24,18 @@ export function App() {
   const [startRequested, setStartRequested] = useState(false);
   const [startupErrors, setStartupErrors] = useState<string[]>([]);
   const warpPending = useRef(false);
+
+  const [requesting, setRequesting] = useState(false);
+  async function elevate() {
+    setRequesting(true);
+    try {
+      await requestAdmin();
+    } catch (error) {
+      reportFailure("Права администратора", error);
+    } finally {
+      setRequesting(false);
+    }
+  }
 
   function reportFailure(service: string, error: unknown) {
     const message = `${service}: ${error instanceof Error ? error.message : String(error)}`;
@@ -96,8 +108,12 @@ export function App() {
           {(startupErrors.length > 0 || elevationBridge()?.restricted) && (
             <div className="startup-errors">
               {elevationBridge()?.restricted && (
-              <Notice tone="warn">Ограниченный режим. Обход и WARP не запущены автоматически. При включении обхода Windows снова запросит права администратора.</Notice>
-            )}
+                <Notice tone="warn" actions={
+                  <button type="button" className="btn btn--ghost btn--sm" disabled={requesting} onClick={elevate}>
+                    {requesting ? "Жду подтверждения…" : "Запросить права"}
+                  </button>
+                }>Ограниченный режим. Для обхода, системного DNS и записи в hosts нужны права администратора.</Notice>
+              )}
             {startupErrors.map((message) => (
                 <Notice key={message} tone="error" actions={
                   <button type="button" className="btn btn--ghost btn--sm" onClick={() => setStartupErrors((list) => list.filter((item) => item !== message))}>Закрыть</button>

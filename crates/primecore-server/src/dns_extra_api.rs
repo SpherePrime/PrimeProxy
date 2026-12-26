@@ -41,7 +41,7 @@ const MAX_SERVERS: usize = 8;
 /// {"system":[{"server":"192.168.1.1","kind":"resolv.conf"}],
 ///  "doh":[{"server":"1.1.1.1","url":"https://cloudflare-dns.com/dns-query"}]}
 /// ```
-pub async fn current() -> Json<Value> {
+pub async fn current() -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let mut system: Vec<Value> = Vec::new();
     let mut seen: Vec<String> = Vec::new();
     // Каждый источник в порядке достоверности; дубль сервера пропускается —
@@ -67,10 +67,7 @@ pub async fn current() -> Json<Value> {
     let mut interface: Option<String> = None;
     #[cfg(windows)]
     {
-        let pairs = tokio::task::spawn_blocking(crate::dns_windows::active_dns)
-            .await
-            .unwrap_or_default();
-        for (alias, server) in pairs {
+        for (alias, server) in windows_active_dns().await? {
             interface.get_or_insert_with(|| alias.clone());
             if server.is_empty() || seen.contains(&server) {
                 continue;
@@ -83,7 +80,19 @@ pub async fn current() -> Json<Value> {
         .into_iter()
         .map(|(server, template)| json!({ "server": server, "url": template }))
         .collect();
-    Json(json!({ "system": system, "doh": doh, "interface": interface }))
+    Ok(Json(json!({ "system": system, "doh": doh, "interface": interface })))
+}
+
+fn dns_error(message: String) -> (StatusCode, Json<Value>) {
+    ws_error(StatusCode::INTERNAL_SERVER_ERROR, message)
+}
+
+#[cfg(windows)]
+async fn windows_active_dns() -> Result<Vec<(String, String)>, (StatusCode, Json<Value>)> {
+    tokio::task::spawn_blocking(crate::dns_windows::active_dns)
+        .await
+        .map_err(|error| dns_error(format!("Ошибка фонового чтения DNS: {error}")))?
+        .map_err(dns_error)
 }
 
 /// Разбор текста resolv.conf: адреса строк `nameserver <адрес>`. Комментарии
@@ -196,8 +205,8 @@ pub fn query_result_to_json(result: &primecore_dnswire::DnsQueryResult) -> Value
 /// Привилегированные руки смены DNS: ping демона и сама установка.
 /// Реализация — демон `privd` по unix-сокету; в тестах — фейк.
 pub trait DnsSetExecutor: Send + Sync {
-    /// Демон `privd` отвечает? Ошибка — человеко-читаемый текст.
-    fn ping(&self) -> Result<(), String>;
+    /// Ответил ли `privd` либо повышен ли процесс Windows. Ошибка проверки — не отказ.
+    fn has_privileges(&self) -> Result<bool, String>;
     /// Задать интерфейсу DNS-серверы (`resolvectl dns`).
     ///
     /// # Errors
@@ -220,8 +229,8 @@ impl PrivdDnsExecutor {
 }
 
 impl DnsSetExecutor for PrivdDnsExecutor {
-    fn ping(&self) -> Result<(), String> {
-        primecore_privilege::client::connect_and_ping(&self.sock)
+    fn has_privileges(&self) -> Result<bool, String> {
+        Ok(primecore_privilege::client::connect_and_ping(&self.sock).is_ok())
     }
 
     fn dns_set(&self, ifname: &str, servers: &[String]) -> Result<(), String> {
@@ -314,20 +323,19 @@ pub fn default_ifname_from_proc_route(text: &str) -> Option<String> {
 
 /// Интерфейс с маршрутом в интернет: на Windows — активное подключение
 /// со шлюзом, на Linux — строка маршрута по умолчанию `/proc/net/route`.
-async fn default_interface() -> Option<String> {
+async fn default_interface() -> Result<String, (StatusCode, Json<Value>)> {
     #[cfg(windows)]
-    {
-        tokio::task::spawn_blocking(crate::dns_windows::default_interface)
-            .await
-            .ok()
-            .flatten()
-    }
+    let detected = windows_active_dns().await?.into_iter().next().map(|(alias, _)| alias);
     #[cfg(not(windows))]
-    {
-        std::fs::read_to_string("/proc/net/route")
-            .ok()
-            .and_then(|text| default_ifname_from_proc_route(&text))
-    }
+    let detected = std::fs::read_to_string("/proc/net/route")
+        .ok()
+        .and_then(|text| default_ifname_from_proc_route(&text));
+    detected.ok_or_else(|| {
+        let message = "интерфейс не указан и маршрут по умолчанию не найден";
+        (StatusCode::BAD_REQUEST, Json(json!({
+            "code": "ifname", "message": message, "error": message,
+        })))
+    })
 }
 
 /// Смена DNS: `POST /api/dns/set`.
@@ -356,46 +364,29 @@ pub async fn set(
     };
     let ifname = match request.ifname.as_deref().map(str::trim) {
         Some(ifname) if !ifname.is_empty() => ifname.to_string(),
-        _ => default_interface()
-            .await
-            .ok_or_else(|| {
-                bad_request(
-                    "ifname",
-                    "интерфейс не указан и маршрут по умолчанию не найден".to_string(),
-                )
-            })?,
+        _ => default_interface().await?,
     };
-    // ping и resolvectl — блокирующие вызовы: из async выносим в поток.
-    let ping_executor = Arc::clone(&state.inner.executor);
-    let ping = tokio::task::spawn_blocking(move || ping_executor.ping())
+    let executor = Arc::clone(&state.inner.executor);
+    let granted = tokio::task::spawn_blocking(move || executor.has_privileges())
         .await
-        .map_err(|error| {
-            internal_error("dns_set", format!("фоновая задача не отработала: {error}"))
-        })?;
-    // Демон не отвечает — править DNS нечем, приглашаем нажать «Разрешить».
-    ping.map_err(|error| {
+        .map_err(|error| dns_error(format!("Ошибка фоновой проверки прав: {error}")))?
+        .map_err(dns_error)?;
+    if !granted {
         let text = if cfg!(windows) {
-            format!("нет прав администратора для смены DNS ({error})")
+            "нет прав для смены DNS — перезапустите PrimeBypass от имени администратора"
         } else {
-            NO_PRIVILEGE_ERROR.to_string()
+            NO_PRIVILEGE_ERROR
         };
-        ws_error(StatusCode::CONFLICT, text)
-    })?;
+        return Err(ws_error(StatusCode::CONFLICT, text.to_string()));
+    }
     let set_ifname = ifname.clone();
     let set_servers = servers.clone();
     let set_executor = Arc::clone(&state.inner.executor);
     let applied =
         tokio::task::spawn_blocking(move || set_executor.dns_set(&set_ifname, &set_servers))
             .await
-            .map_err(|error| {
-                internal_error("dns_set", format!("фоновая задача не отработала: {error}"))
-            })?;
-    applied.map_err(|error| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": format!("DNS не установлен: {error}") })),
-        )
-    })?;
+            .map_err(|error| dns_error(format!("Ошибка фоновой смены DNS: {error}")))?;
+    applied.map_err(|error| dns_error(format!("DNS не установлен: {error}")))?;
     Ok(Json(
         json!({ "ok": true, "ifname": ifname, "servers": servers }),
     ))
@@ -443,32 +434,28 @@ mod tests {
     /// Фейковые руки смены DNS: вызовы запоминает, ping подменяем.
     struct FakeDnsExecutor {
         calls: Mutex<Vec<(String, Vec<String>)>>,
-        ping_ok: bool,
+        privileges: Result<bool, String>,
     }
 
     impl FakeDnsExecutor {
         fn new() -> Arc<Self> {
             Arc::new(Self {
                 calls: Mutex::new(Vec::new()),
-                ping_ok: true,
+                privileges: Ok(true),
             })
         }
 
         fn without_privd() -> Arc<Self> {
             Arc::new(Self {
                 calls: Mutex::new(Vec::new()),
-                ping_ok: false,
+                privileges: Ok(false),
             })
         }
     }
 
     impl DnsSetExecutor for FakeDnsExecutor {
-        fn ping(&self) -> Result<(), String> {
-            if self.ping_ok {
-                Ok(())
-            } else {
-                Err("демон не отвечает".to_string())
-            }
+        fn has_privileges(&self) -> Result<bool, String> {
+            self.privileges.clone()
         }
 
         fn dns_set(&self, ifname: &str, servers: &[String]) -> Result<(), String> {
@@ -592,6 +579,23 @@ options edns0
         assert!(answer["error"]
             .as_str()
             .is_some_and(|error| error.contains("нет прав")));
+        assert!(executor.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn dns_privilege_probe_failure_is_not_an_elevation_request() {
+        let executor = Arc::new(FakeDnsExecutor {
+            calls: Mutex::new(Vec::new()),
+            privileges: Err("Сбой OpenProcessToken".to_string()),
+        });
+        let (status, answer) = post_json(
+            router(executor.clone()),
+            "/api/dns/set",
+            r#"{"servers":[],"reset":true,"ifname":"Ethernet"}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(answer["error"], "Сбой OpenProcessToken");
         assert!(executor.calls.lock().unwrap().is_empty());
     }
 

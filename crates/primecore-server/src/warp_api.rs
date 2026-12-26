@@ -1822,7 +1822,7 @@ pub fn build_sing_box_config(
         "listen": "127.0.0.1",
         "listen_port": proxy_port,
     })];
-    if mode == "split" || mode == "full" {
+    if uses_tun(mode) {
         inbounds.push(json!({
             "type": "tun",
             "tag": "tun-in",
@@ -2075,14 +2075,37 @@ fn build_command_hidden(exe: &str) -> Command {
     cmd
 }
 
-fn is_tun_permission_error(log_text: &str) -> bool {
-    let lower = log_text.to_ascii_lowercase();
-    lower.contains("access is denied")
-        || lower.contains("отказано в доступе")
-        || lower.contains("requires elevation")
-        || lower.contains("administrator")
-        || lower.contains("operation not permitted")
-        || (lower.contains("tun") && (lower.contains("permission") || lower.contains("privilege")))
+fn uses_tun(mode: &str) -> bool {
+    matches!(mode, "split" | "full")
+}
+
+fn tun_denial<'a>(mode: &str, log_text: &'a str) -> Option<&'a str> {
+    if !uses_tun(mode) {
+        return None;
+    }
+    log_text.lines().rev().map(str::trim).find(|line| {
+        let lower = line.to_lowercase();
+        let tun = lower
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|word| matches!(word, "tun" | "wintun" | "primewarp"));
+        tun && [
+            "access is denied",
+            "access denied",
+            "permission denied",
+            "operation not permitted",
+            "requires elevation",
+            "requires administrator privileges",
+            "a required privilege is not held",
+            "отказано в доступе",
+            "доступ запрещен",
+            "доступ запрещён",
+            "недостаточно прав",
+            "требует повышения",
+            "требуются права администратора",
+        ]
+        .iter()
+        .any(|reason| lower.contains(reason))
+    })
 }
 
 /// POST /api/warp/tunnel/start — запуск встроенного AmneziaWG-туннеля (`sing-box-lx`).
@@ -2290,8 +2313,10 @@ pub async fn tunnel_start(
 
         if let Ok(Some(exit_status)) = child.try_wait() {
             let log_text = std::fs::read_to_string(&log_path).unwrap_or_default();
-            if is_tun_permission_error(&log_text) {
-                let msg = "нет прав для создания TUN-интерфейса — перезапустите приложение от имени администратора или выберите режим proxy".to_string();
+            if let Some(reason) = tun_denial(&mode, &log_text) {
+                let msg = format!(
+                    "Нет доступа к TUN-интерфейсу: {reason}. Проверьте права на создание интерфейса или выберите режим proxy."
+                );
                 if let Ok(mut guard) = state.inner.data.lock() {
                     guard.last_error = Some(msg.clone());
                 }
@@ -2409,6 +2434,31 @@ pub async fn tunnel_stop(State(state): State<WarpTunnelState>) -> Json<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tun_denial_requires_a_tun_mode_and_a_specific_failure_on_the_same_line() {
+        for reason in [
+            "start inbound/tun[tun-in]: Access is denied.",
+            "Wintun: Отказано в доступе. (os error 5)",
+            "create TUN interface: operation not permitted",
+            "TUN: Запрошенная операция требует повышения.",
+        ] {
+            let log = format!("init\n{reason}\r\nshutdown");
+            assert_eq!(tun_denial("split", &log), Some(reason));
+            assert_eq!(tun_denial("full", &log), Some(reason));
+            assert_eq!(tun_denial("proxy", &log), None);
+        }
+        for log in [
+            r"open C:\Users\Administrator\config.json: Access is denied.",
+            "started tun\nopen cache: permission denied",
+            "tunnel: permission denied",
+            "TUN: Administrator privileges enabled",
+            "tun: permission check succeeded",
+            "TUN: adapter not found",
+        ] {
+            assert_eq!(tun_denial("full", log), None, "{log}");
+        }
+    }
 
     fn hex_to_32(hex: &str) -> [u8; 32] {
         assert_eq!(hex.len(), 64);

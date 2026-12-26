@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { DnsCurrent, DnsSetError, fetchProviders, GROUP_ORDER, Providers, queryDns, setDns } from "../../api";
-import { elevationBridge } from "../../electronBridge";
+import { requestAdmin } from "../../electronBridge";
 import { IconBolt, IconCheck, IconRefresh } from "../Icons";
 import { ServiceBadge } from "../ServiceBadge";
 import { EmptyState } from "../ui/EmptyState";
@@ -108,17 +108,11 @@ export function DnsChooser({ current, onApplied }: DnsChooserProps) {
       onApplied();
     } catch (e) {
       if (e instanceof DnsSetError && e.status === 409) {
-        const bridge = elevationBridge();
-        if (bridge) {
-          try {
-            const result = await bridge.request({ autostart: false });
-            if (!result.ok) setError(result.error ?? "Права не выданы.");
-            else setNotice("После перезапуска с правами администратора выберите DNS ещё раз.");
-          } catch (error) {
-            setError(`Не удалось запросить права: ${(error as Error).message}`);
-          }
-        } else {
-          setError("Для смены DNS нужны права администратора.");
+        try {
+          if (await requestAdmin()) setError(e.message);
+          else setNotice("После перезапуска выберите DNS ещё раз.");
+        } catch (error) {
+          setError((error as Error).message);
         }
       } else {
         setError(String((e as Error).message));

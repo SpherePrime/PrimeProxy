@@ -73,7 +73,7 @@ export function ProfileTile({
   const latencyTone =
     latency <= 45 ? "tone-ok" : latency <= 85 ? "tone-warn" : "tone-fail";
 
-  const currentDns = dnsState?.providerId || "auto";
+  const currentDns = isWarpFallback ? "warp" : dnsState?.providerId === "warp" ? "auto" : dnsState?.providerId || "auto";
   const dnsDef = DNS_PROVIDERS.find((p) => p.id === currentDns) || DNS_PROVIDERS[0];
   const dnsLatency = dnsState?.lastLatencyMs;
   const dnsIp = dnsState?.lastResolvedIp;
@@ -90,7 +90,6 @@ export function ProfileTile({
   return (
     <article
       className={`tile ${enabled ? "is-on" : ""} ${isOpen ? "is-open" : ""}`}
-      tabIndex={0}
       aria-label={`${group.target}: ${enabled ? "включено" : "выключено"}`}
     >
       <div className="tile__row">
@@ -129,16 +128,15 @@ export function ProfileTile({
             <span className="tile__desc">
               {enabled && activeItem ? (
                 <>
-                  <span className={`tile__top5-latency ${latencyTone}`}>
-                    <IconBolt size={11} /> {latency} мс
-                  </span>{" "}
-                  · <span title={activeItem.name}>№{rank} {activeItem.name}</span>
-                  {typeof dnsLatency === "number" && (
-                    <span className={`tile__dns-badge ${dnsTone}`} title={`DNS: ${dnsDef.label}`}>
-                      {" "}· <IconGlobe size={11} /> {dnsDef.id === "auto" ? "Авто-DNS" : dnsDef.label.split(" ")[0]} ({dnsLatency} мс)
+                  <span title={activeItem.name}>Профиль №{rank}</span>
+                  {activeItem.measured && (
+                    <span className={`tile__top5-latency ${latencyTone}`}> · {latency} мс</span>
+                  )}
+                  {dnsState?.status === "failed" ? <span className="tone-fail"> · DNS недоступен</span> : typeof dnsLatency === "number" && (
+                    <span className="tile__dns-badge" title={`DNS: ${dnsDef.label}`}>
+                      <IconGlobe size={12} /> DNS {dnsLatency} мс
                     </span>
                   )}
-                  {activeItem.tag && <span className="tile__tag-badge"> · {activeItem.tag}</span>}
                 </>
               ) : (
                 targetDescription(group.target)
@@ -163,6 +161,7 @@ export function ProfileTile({
           className={`tile__top-toggle ${isOpen ? "is-active" : ""}`}
           onClick={() => setIsOpen((prev) => !prev)}
           title={`Настройка профиля и DNS для ${group.target}`}
+          aria-label={`Профили и DNS: ${group.target}`}
           aria-expanded={isOpen}
         >
           <span>Топ-5</span>
@@ -173,7 +172,7 @@ export function ProfileTile({
           on={enabled}
           label={`Обходить ${group.target}`}
           onToggle={() => onToggle(group.target)}
-          disabled={disabled}
+          disabled={disabled || gameProtected}
         />
       </div>
 
@@ -181,8 +180,8 @@ export function ProfileTile({
         <div className="tile__top5-body">
           {/* Секция 1: Топ-5 пресетов winws */}
           <div className="tile__top5-head">
-            <span>Топ-5 лучших профилей обхода под {group.target}</span>
-            <span className="chip chip--sm">фолбэк: авто</span>
+            <span>Профили для {group.target}</span>
+            <span className="chip chip--sm">Автозамена при сбое</span>
           </div>
 
           <ul className="tile__top5-list">
@@ -209,20 +208,22 @@ export function ProfileTile({
                     <span className="tile__top5-name" title={profile.name}>
                       {profile.name}
                     </span>
-                    {profile.tag && <span className="chip chip--mute chip--sm">{profile.tag}</span>}
+                    {profile.tag && profile.measured && <span className="chip chip--mute chip--sm">{profile.tag}</span>}
                   </div>
 
                   <div className="tile__top5-meta">
-                    <span className={`tile__top5-latency ${pTone}`} title="Задержка">
-                      <IconBolt size={11} /> {profile.latencyMs} мс
-                    </span>
+                    {profile.status === "failed" ? <span className="tone-fail">Сбой</span> : profile.measured ? (
+                      <span className={`tile__top5-latency ${pTone}`} title="Измеренная задержка">
+                        <IconBolt size={11} /> {profile.latencyMs} мс
+                      </span>
+                    ) : <span className="tone-mute">Нет замера</span>}
                     {profile.failCount > 0 && (
                       <span className="chip chip--fail chip--sm" title="Число зафиксированных сбоев">
                         сбоев: {profile.failCount}
                       </span>
                     )}
                     {isActive ? (
-                      <span className="chip chip--accent chip--sm">Активен</span>
+                      <span className="chip chip--accent chip--sm">Выбран</span>
                     ) : (
                       <button
                         type="button"
@@ -245,8 +246,8 @@ export function ProfileTile({
                 type="button"
                 className="btn btn--outline btn--xs"
                 onClick={() => onBenchmarkTop5(group.target)}
-                disabled={actionsDisabled || benchmarking || top5.length === 0}
-                title="Поочерёдно протестировать профили Топ-5 в реальной сети и выбрать самый быстрый"
+                disabled={actionsDisabled || benchmarking || isWarpFallback || top5.length === 0}
+                title={isWarpFallback ? "Для проверки профилей отключите WARP для этого сервиса" : "Поочерёдно проверить профили и выбрать самый быстрый"}
               >
                 {benchmarking ? <span className="spinner spinner--sm" /> : <IconBolt size={12} />}
                 <span>{benchmarking ? "Тестирую…" : "Живой тест профилей"}</span>
@@ -257,10 +258,10 @@ export function ProfileTile({
               className="btn btn--ghost btn--xs"
               onClick={() => onFailover(group.target)}
               disabled={actionsDisabled || top5.length < 2}
-              title="Имитировать сбой профиля №1 и автоматически переключиться на 2-й лучший"
+              title="Отметить выбранный профиль как сбойный и выбрать резервный"
             >
               <IconWarning size={13} />
-              <span>Сбой? Переключить на №2</span>
+              <span>Выбрать резервный</span>
             </button>
           </div>
 
@@ -272,7 +273,7 @@ export function ProfileTile({
                 <span>DNS-сервер для {group.target}</span>
               </div>
               <div className="tile__dns-status">
-                {typeof dnsLatency === "number" && (
+                {dnsState?.status === "failed" ? <span className="chip chip--fail">Нет ответа DNS</span> : typeof dnsLatency === "number" && (
                   <span className={`chip chip--sm ${dnsTone}`}>
                     {dnsLatency} мс
                   </span>
@@ -296,7 +297,7 @@ export function ProfileTile({
                   options={DNS_OPTIONS}
                   onChange={(val) => onSelectDns?.(group.target, val as DnsProviderId)}
                   label={`DNS для ${group.target}`}
-                  disabled={actionsDisabled}
+                  disabled={actionsDisabled || isWarpFallback || testingDns}
                   size="sm"
                 />
               </div>
@@ -305,7 +306,7 @@ export function ProfileTile({
                 type="button"
                 className="btn btn--outline btn--xs"
                 onClick={() => onTestDns?.(group.target)}
-                disabled={actionsDisabled || testingDns}
+                disabled={actionsDisabled || testingDns || currentDns === "warp" || currentDns === "system"}
                 title="Проверить отклик DNS и разрешить чистый IP для сервиса"
               >
                 {testingDns ? <span className="spinner spinner--sm" /> : <IconRefresh size={12} />}
@@ -316,7 +317,7 @@ export function ProfileTile({
                 type="button"
                 className="btn btn--ghost btn--xs"
                 onClick={() => onSelectDns?.(group.target, "system")}
-                disabled={actionsDisabled}
+                disabled={actionsDisabled || isWarpFallback || testingDns}
                 title="Сбросить DNS на системный по умолчанию"
               >
                 <span>Сбросить DNS</span>

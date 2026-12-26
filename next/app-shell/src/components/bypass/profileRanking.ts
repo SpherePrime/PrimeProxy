@@ -1,5 +1,5 @@
-import { PresetInfo, SiteCheckResult } from "../../api";
-import { isGameTarget, targetProbe } from "./presetCatalog";
+import { PresetInfo } from "../../api";
+import { isGameTarget } from "./presetCatalog";
 
 export interface ProfileScore {
   name: string;
@@ -8,6 +8,7 @@ export interface ProfileScore {
   status: "ok" | "slow" | "failed";
   failCount: number;
   lastTested: number;
+  measured?: boolean;
   rank: number;
   isDefault: boolean;
   tag?: string;
@@ -254,6 +255,11 @@ function calculateScore(item: {
   return Math.round(score);
 }
 
+function compareProfiles(a: ProfileScore, b: ProfileScore) {
+  const priority = (p: ProfileScore) => p.status === "failed" ? 3 : !p.measured ? 2 : p.status === "slow" ? 1 : 0;
+  return priority(a) - priority(b) || (a.measured && b.measured ? a.latencyMs - b.latencyMs : 0) || a.score - b.score;
+}
+
 export function loadStoredTop5(target: string): ProfileScore[] | null {
   try {
     const raw = localStorage.getItem(storageKeyForTarget(target));
@@ -336,7 +342,7 @@ export function getTop5Profiles(
     const valid = stored.filter((item) => effectiveNames.has(item.name));
     if (valid.length >= Math.min(TOP_LIMIT, effectivePresets.length)) {
       // Всегда сортируем по качеству/задержке
-      valid.sort((a, b) => a.score - b.score);
+      valid.sort(compareProfiles);
       const currentDefault = savedDefault || valid[0]?.name;
       const refreshed = valid.map((item, idx) => ({
         ...item,
@@ -399,7 +405,7 @@ export function getTop5Profiles(
       latencyMs: c.baseLatency,
       status: c.status,
       failCount: c.failCount,
-      lastTested: Date.now(),
+      lastTested: 0,
       rank: idx + 1,
       isDefault: c.preset.name === activeName,
       tag: c.tag,
@@ -530,10 +536,7 @@ export function getOrderedPresetCandidates(
     if (!item.name || seen.has(item.name)) continue;
     seen.add(item.name);
     const isBroad = isBroadGamePreset(item.name);
-    const explicitlyTrustedBroad =
-      isBroad &&
-      ((Boolean(item.lastTested) && item.status === "ok") ||
-        (explicitDefault === item.name && Boolean(item.lastTested)));
+    const explicitlyTrustedBroad = isBroad && item.measured && (item.status === "ok" || explicitDefault === item.name);
     const isUniversalPreset = item.name.toLowerCase().includes("universal");
     if (!isBroad || explicitlyTrustedBroad || (fewGroupPresets && isUniversalPreset)) {
       cleanFirst.push(item.name);
@@ -600,8 +603,6 @@ export interface FailoverResult {
   target: string;
   failedProfile: string;
   nextBestProfile: string;
-  newRank: number;
-  latencyMs: number;
   top5: ProfileScore[];
 }
 
@@ -623,6 +624,7 @@ export function reportProfileFailure(
 
   failedItem.failCount += 1;
   failedItem.status = "failed";
+  failedItem.measured = false;
   failedItem.latencyMs += 200;
   failedItem.score = calculateScore({
     latencyMs: failedItem.latencyMs,
@@ -631,8 +633,8 @@ export function reportProfileFailure(
     bonus: 50,
   });
 
-  const sorted = [...currentTop5].sort((a, b) => a.score - b.score);
-  const newBest = sorted[0];
+  const sorted = [...currentTop5].sort(compareProfiles);
+  const newBest = sorted.find((profile) => profile.name !== failedPresetName)!;
   const reindexed = sorted.map((item, idx) => ({
     ...item,
     rank: idx + 1,
@@ -650,8 +652,6 @@ export function reportProfileFailure(
     target,
     failedProfile: failedPresetName,
     nextBestProfile: newBest.name,
-    newRank: 1,
-    latencyMs: newBest.latencyMs,
     top5: reindexed,
   };
 }
@@ -675,6 +675,7 @@ export function applyMeasuredLatency(
   if (found) {
     found.latencyMs = realLatencyMs;
     found.status = status;
+    found.measured = status !== "failed";
     found.lastTested = Date.now();
     if (status === "ok") {
       found.failCount = Math.max(0, found.failCount - 1);
@@ -691,7 +692,7 @@ export function applyMeasuredLatency(
   }
 
   // Пересортировываем: наименьшая задержка/score наверх!
-  const sorted = [...currentTop5].sort((a, b) => a.score - b.score);
+  const sorted = [...currentTop5].sort(compareProfiles);
   if (sorted.length === 0) return [];
 
   // Автоматически переключаем активный профиль на самый быстрый (№1)!
@@ -760,44 +761,4 @@ export function recordMeasuredProfileLatency(
     excludeGames,
     fallbackPresets,
   );
-}
-
-/**
- * Пакетное обновление Топ-5 для всех приложений по результатам проверки сайтов.
- */
-export function updateAllRankingsFromCheckResults(
-  results: SiteCheckResult[],
-  targets: string[],
-  presets: PresetInfo[],
-  excludeGames = true,
-  fallbackPresets: PresetInfo[] = [],
-): Record<string, ProfileScore[]> {
-  const result: Record<string, ProfileScore[]> = {};
-  const resultMap = new Map<string, SiteCheckResult>();
-  for (const item of results) {
-    resultMap.set(item.domain.toLowerCase(), item);
-  }
-
-  for (const target of targets) {
-    const pool =
-      excludeGames && !isGameTarget(target)
-        ? presets.filter(isSafeNonGamePreset)
-        : presets;
-    const probeDomain = targetProbe(target);
-    const check = resultMap.get(probeDomain.toLowerCase());
-    if (check && typeof check.ms === "number") {
-      const top5 = getTop5Profiles(target, pool, excludeGames, fallbackPresets);
-      const active = top5.find((p) => p.isDefault) || top5[0];
-      if (active) {
-        const status = check.status === "ok" ? "ok" : check.status === "slow" ? "slow" : "failed";
-        result[target] = applyMeasuredLatency(target, active.name, check.ms, status, pool, excludeGames, fallbackPresets);
-      } else {
-        result[target] = top5;
-      }
-    } else {
-      result[target] = getTop5Profiles(target, pool, excludeGames, fallbackPresets);
-    }
-  }
-
-  return result;
 }

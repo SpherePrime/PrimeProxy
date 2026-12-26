@@ -22,14 +22,17 @@ export function useSiteCheck() {
       ),
     ),
   );
-  const [running, setRunning] = useState(false);
+  const [job, setJob] = useState<number | null>(null);
+  const [starting, setStarting] = useState(false);
+  const running = starting || job !== null;
   const [finished, setFinished] = useState(false);
   const [results, setResults] = useState<SiteCheckResult[]>([]);
   const [total, setTotal] = useState(0);
   const [error, setError] = useState("");
 
   useEffect(() => {
-    if (!running) return;
+    if (job === null) return;
+    let timer: number;
     let alive = true;
     let attempts = 0;
     const tick = async () => {
@@ -37,29 +40,31 @@ export function useSiteCheck() {
       try {
         const status = await fetchCheckStatus();
         if (!alive) return;
+        if (status.started_at !== job) throw new Error("Уже начата другая проверка сайтов.");
         setResults(status.results ?? []);
         if (status.done) {
           setFinished(true);
-          setRunning(false);
+          setJob(null);
           return;
         }
         if (attempts >= MAX_POLLS) {
           setError(`Проверка не завершилась за ${MAX_POLLS} с`);
-          setRunning(false);
+          setJob(null);
+          return;
         }
+        timer = window.setTimeout(tick, 1000);
       } catch (e) {
         if (!alive) return;
         setError(String((e as Error).message));
-        setRunning(false);
+        setJob(null);
       }
     };
     void tick();
-    const timer = window.setInterval(() => void tick(), 1000);
     return () => {
       alive = false;
-      window.clearInterval(timer);
+      window.clearTimeout(timer);
     };
-  }, [running]);
+  }, [job]);
 
   const toggle = (domain: string) => setChecked((prev) => ({ ...prev, [domain]: !prev[domain] }));
 
@@ -89,11 +94,15 @@ export function useSiteCheck() {
     setResults([]);
     setFinished(false);
     setTotal(domains.length);
+    setStarting(true);
     try {
-      await fetchCheckSites(domains);
-      setRunning(true);
+      const started = await fetchCheckSites(domains);
+      setJob(started.started_at);
+      setTotal(started.count);
     } catch (e) {
       setError(String((e as Error).message));
+    } finally {
+      setStarting(false);
     }
   }
 

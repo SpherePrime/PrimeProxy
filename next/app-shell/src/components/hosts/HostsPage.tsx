@@ -31,7 +31,7 @@ export function HostsPage() {
         {model.notice && <Notice tone="ok">{model.notice}</Notice>}
       </div>
 
-      <div className="layout">
+      <div className="layout hosts-layout">
         <div className="layout__main">
           <Panel
             title="Каталог сервисов"

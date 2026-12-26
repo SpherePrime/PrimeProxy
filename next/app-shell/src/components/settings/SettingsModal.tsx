@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { fetchTgProxy, startTgProxy } from "../../api";
-import { AppSettings, settingsBridge } from "../../electronBridge";
+import { AppSettings, elevationBridge, requestAdmin, settingsBridge } from "../../electronBridge";
 import { saveExcludeGames } from "../bypass/presetCatalog";
 import { openProxyLink } from "../telegram/useTgProxy";
 import { Notice } from "../ui/Notice";
@@ -42,31 +42,37 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
 
   const [saving, setSaving] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
+  const [attempt, setAttempt] = useState(0);
   const [saveError, setSaveError] = useState("");
   useEffect(() => {
     if (!isOpen) return;
     const opener = document.activeElement;
     const modal = dialog.current!;
     modal.showModal();
+    return () => {
+      modal.close();
+      if (opener instanceof HTMLElement) opener.focus();
+    };
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen) return;
     let active = true;
+    setLoadError("");
     setTgNotice(null);
     setLoading(true);
     setSaveError("");
     setUpdateMessage(null);
     settingsBridge().get().then((data) => {
-      if (active) {
-        setSettings(data);
-        setLoading(false);
-      }
-    }).catch(() => {
-      if (active) setSaveError("Не удалось прочитать настройки.");
+      if (active) setSettings(data);
+    }).catch((error) => {
+      if (active) setLoadError(`Не удалось прочитать настройки: ${error.message}`);
+    }).finally(() => {
+      if (active) setLoading(false);
     });
-    return () => {
-      active = false;
-      modal.close();
-      if (opener instanceof HTMLElement) opener.focus();
-    };
-  }, [isOpen]);
+    return () => { active = false; };
+  }, [isOpen, attempt]);
 
   if (!isOpen) return null;
 
@@ -75,6 +81,8 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
     setSaving(true);
     setSaveError("");
     try {
+      const changesTask = patch.autostart !== undefined || (settings.autostart && patch.startMinimized !== undefined);
+      if (changesTask && elevationBridge()?.restricted && !(await requestAdmin())) return;
       const result = await settingsBridge().save(patch);
       setSettings(result.settings);
       if (!result.ok) throw new Error(result.error || "Не удалось сохранить настройки.");
@@ -129,8 +137,11 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
           </button>
         </div>
 
+        {loadError && <Notice tone="error" actions={
+          <button type="button" className="btn btn--ghost btn--sm" onClick={() => setAttempt((n) => n + 1)}>Повторить</button>
+        }>{loadError}</Notice>}
         {saveError && <Notice tone="error">{saveError}</Notice>}
-        <div className="modal-body">
+        <div className="modal-body" hidden={Boolean(loadError)}>
           <div className="settings-section">
             <h3 className="settings-section__title">Система и автозапуск</h3>
 
@@ -142,7 +153,7 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
                 </span>
               </div>
               <Switch
-                disabled={saving || loading}
+                disabled={saving || loading || Boolean(loadError)}
                 on={settings.autostart}
                 label="Автозапуск с Windows"
                 onToggle={() => void toggle("autostart")}
@@ -157,7 +168,7 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
                 </span>
               </div>
               <Switch
-                disabled={saving || loading}
+                disabled={saving || loading || Boolean(loadError)}
                 on={settings.startMinimized}
                 label="Запускать свёрнутым"
                 onToggle={() => void toggle("startMinimized")}
@@ -176,7 +187,7 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
                 </span>
               </div>
               <Switch
-                disabled={saving || loading}
+                disabled={saving || loading || Boolean(loadError)}
                 on={settings.autoBypass}
                 label="Автозапуск обхода"
                 onToggle={() => void toggle("autoBypass")}
@@ -191,7 +202,7 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
                 </span>
               </div>
               <Switch
-                disabled={saving || loading}
+                disabled={saving || loading || Boolean(loadError)}
                 on={settings.autoTelegram}
                 label="Автозапуск прокси для Telegram"
                 onToggle={() => void toggle("autoTelegram")}
@@ -206,7 +217,7 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
                 </span>
               </div>
               <Switch
-                disabled={saving || loading}
+                disabled={saving || loading || Boolean(loadError)}
                 on={settings.autoWarp}
                 label="Автозапуск Cloudflare WARP"
                 onToggle={() => void toggle("autoWarp")}
@@ -221,7 +232,7 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
                 </span>
               </div>
               <Switch
-                disabled={saving || loading}
+                disabled={saving || loading || Boolean(loadError)}
                 on={Boolean(settings.excludeGames)}
                 label="Не трогать игры"
                 onToggle={() => void toggle("excludeGames")}
@@ -237,7 +248,7 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
               </div>
               <div style={{ width: "210px" }}>
                 <Dropdown
-                  disabled={saving || loading}
+                  disabled={saving || loading || Boolean(loadError)}
                   value={String(settings.checkIntervalMinutes || 60)}
                   options={INTERVAL_OPTIONS}
                   onChange={(v) => void save({ checkIntervalMinutes: Number(v) })}

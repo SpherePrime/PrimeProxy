@@ -64,6 +64,17 @@ test("Queries are bounded even when a provider fails", async () => {
   assert.equal(results.filter(r => r.status === "fulfilled").length, 15);
 });
 
+test("Auto DNS does not invent a winner when every provider fails", async () => {
+  const { benchmarkAllDnsForDomains } = load("components/bypass/targetDns.ts", {
+    queryDns: async () => ({ ok: false, addresses: [] }),
+  });
+  const { state, bestProvider } = await benchmarkAllDnsForDomains(["site.test"]);
+  assert.equal(bestProvider, undefined);
+  assert.equal(state.providerId, "auto");
+  assert.equal(state.status, "failed");
+  assert.equal(state.lastLatencyMs, undefined);
+});
+
 test("Each domain uses its own public address and failed DNS never yields loopback", async () => {
   const { resolveHostsRows } = load("components/bypass/targetDns.ts", {
     queryDns: async (name, server) => {

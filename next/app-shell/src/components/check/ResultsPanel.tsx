@@ -3,6 +3,7 @@ import { serviceName, STATUS_LABELS, STATUS_TONE } from "../../data/checkDomains
 import { ServiceBadge } from "../ServiceBadge";
 import { IconArrowRight, IconCheck, IconCopy, IconDownload, IconSearch } from "../Icons";
 import { EmptyState } from "../ui/EmptyState";
+import { Notice } from "../ui/Notice";
 import { Panel } from "../ui/Panel";
 import { Stat } from "../ui/Stat";
 import type { SiteCheckModel } from "./useSiteCheck";
@@ -17,7 +18,8 @@ export function ResultsPanel({ model, fixableCount, onFix }: ResultsPanelProps) 
   const [copied, setCopied] = useState(false);
   const progress = model.total ? Math.round((model.results.length / model.total) * 100) : 0;
 
-  const handleCopy = () => {
+  const [copyError, setCopyError] = useState("");
+  const handleCopy = async () => {
     if (model.results.length === 0) return;
     const text = model.results
       .map(
@@ -27,9 +29,15 @@ export function ResultsPanel({ model, fixableCount, onFix }: ResultsPanelProps) 
           }`,
       )
       .join("\n");
-    navigator.clipboard.writeText(text);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    setCopyError("");
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setCopied(false);
+      setCopyError("Нет доступа к буферу обмена. Можно скачать результаты в JSON.");
+    }
   };
 
   const handleDownload = () => {
@@ -86,6 +94,7 @@ export function ResultsPanel({ model, fixableCount, onFix }: ResultsPanelProps) 
         {model.running ? <span className="spinner" /> : <IconSearch size={16} />}
         {model.running ? `Проверяю… ${model.results.length} из ${model.total}` : "Проверить доступность"}
       </button>
+      {copyError && <Notice tone="error">{copyError}</Notice>}
       {model.running && (
         <div className="progress check-progress" aria-hidden="true">
           <span style={{ width: `${progress}%` }} />

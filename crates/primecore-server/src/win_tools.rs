@@ -63,6 +63,7 @@ mod win32 {
 
     #[link(name = "kernel32")]
     extern "system" {
+        fn GetCurrentProcess() -> *mut std::ffi::c_void;
         fn CreateJobObjectW(lpJobAttributes: *mut std::ffi::c_void, lpName: *const u16) -> *mut std::ffi::c_void;
         fn SetInformationJobObject(
             hJob: *mut std::ffi::c_void,
@@ -74,6 +75,58 @@ mod win32 {
         fn OpenProcess(dwDesiredAccess: u32, bInheritHandle: i32, dwProcessId: u32) -> *mut std::ffi::c_void;
         fn WaitForSingleObject(hHandle: *mut std::ffi::c_void, dwMilliseconds: u32) -> u32;
         fn CloseHandle(hObject: *mut std::ffi::c_void) -> i32;
+    }
+
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn OpenProcessToken(
+            process: *mut std::ffi::c_void,
+            access: u32,
+            token: *mut *mut std::ffi::c_void,
+        ) -> i32;
+        fn GetTokenInformation(
+            token: *mut std::ffi::c_void,
+            class: i32,
+            info: *mut std::ffi::c_void,
+            size: u32,
+            returned: *mut u32,
+        ) -> i32;
+    }
+
+    pub fn is_elevated() -> Result<bool, String> {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+
+        const TOKEN_QUERY: u32 = 0x0008;
+        const TOKEN_ELEVATION_CLASS: i32 = 20;
+        // TOKEN_ELEVATION состоит из одного DWORD TokenIsElevated.
+        const SIZE: u32 = std::mem::size_of::<u32>() as u32;
+        let mut token = std::ptr::null_mut();
+        let mut elevated = 0u32;
+        let mut returned = 0;
+        // OpenProcessToken при успехе передаёт нам новый дескриптор; буфер
+        // GetTokenInformation и его размер соответствуют TOKEN_ELEVATION.
+        unsafe {
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+                let error = std::io::Error::last_os_error();
+                return Err(format!("Не удалось проверить права Windows (OpenProcessToken): {error}"));
+            }
+            let token = OwnedHandle::from_raw_handle(token);
+            if GetTokenInformation(
+                token.as_raw_handle(),
+                TOKEN_ELEVATION_CLASS,
+                std::ptr::addr_of_mut!(elevated).cast(),
+                SIZE,
+                &mut returned,
+            ) == 0
+            {
+                let error = std::io::Error::last_os_error();
+                return Err(format!("Не удалось проверить права Windows (GetTokenInformation): {error}"));
+            }
+        }
+        if returned != SIZE {
+            return Err(format!("Неверный размер TOKEN_ELEVATION: {returned} вместо {SIZE}"));
+        }
+        Ok(elevated != 0)
     }
 
     const SYNCHRONIZE: u32 = 0x0010_0000;
@@ -144,7 +197,7 @@ mod win32 {
 }
 
 #[cfg(windows)]
-pub use win32::{assign_process_to_job, is_process_running};
+pub use win32::{assign_process_to_job, is_elevated, is_process_running};
 
 #[cfg(test)]
 mod tests {

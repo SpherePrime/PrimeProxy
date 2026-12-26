@@ -506,7 +506,7 @@
 }
 
 .engine-log {
-  height: 340px;
+  height: clamp(150px, 32vh, 340px);
 }
 
 .launch-fields {
@@ -524,7 +524,9 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  min-height: 32px;
   padding: 4px 8px;
+  white-space: nowrap;
   border: 1px solid var(--line);
   border-radius: var(--r-sm);
   background: var(--inset);
@@ -587,6 +589,7 @@
   justify-content: space-between;
   gap: 8px 12px;
   padding: 8px 10px;
+  min-height: 50px;
   border: 1px solid var(--line);
   border-radius: var(--r-sm);
   background: rgba(255, 255, 255, 0.015);
@@ -648,7 +651,16 @@
   max-width: 100%;
 }
 
+.tile__top5-meta > :last-child {
+  min-width: 76px;
+  justify-content: center;
+}
+
 .tile__top5-latency {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  vertical-align: middle;
   font: 600 11.5px/1 var(--font-mono);
   color: var(--text-dim);
 }
@@ -685,9 +697,9 @@
 }
 
 .btn--xs {
-  height: 24px;
-  padding: 0 8px;
-  font-size: 11px;
+  min-height: 32px;
+  padding: 5px 9px;
+  font-size: 12px;
 }
 
 .chip--sm {
@@ -709,15 +721,34 @@
   flex-shrink: 0;
 }
 
-.tile__name {
+.profiles-wrapper .tile__name {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 4px 6px;
 }
 
-.tile__tag-badge {
-  color: var(--text-mute);
-  font-size: 11.5px;
+.profiles-wrapper .tile__row {
+  min-height: 74px;
+}
+
+.profiles-wrapper .tile:not(.is-open) .tile__row {
+  height: 100%;
+}
+
+.profiles-wrapper .tile__desc {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.profiles-wrapper .category + .category { margin-top: 22px; }
+.profiles-wrapper .tile__top5-name { white-space: normal; overflow-wrap: anywhere; }
+
+.profiles-wrapper .tile.is-on .tile__desc {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
 }
 
 /* Точечная DNS-маршрутизация для сервисов */
@@ -793,19 +824,11 @@
 }
 
 .tile__dns-badge {
-  font-size: 11.5px;
-}
-
-.tile__dns-badge.tone-ok {
-  color: #4ade80;
-}
-
-.tile__dns-badge.tone-warn {
-  color: #facc15;
-}
-
-.tile__dns-badge.tone-fail {
-  color: #f87171;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-dim);
+  white-space: nowrap;
 }
 
 .profiles-toolbar {
@@ -825,7 +848,7 @@
 
 .grid--tiles {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(345px, 100%), 1fr));
   gap: 10px;
 }
 

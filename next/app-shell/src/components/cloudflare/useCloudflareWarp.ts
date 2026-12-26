@@ -137,11 +137,10 @@ export async function toggleSavedWarp(autostart = false) {
     return;
   }
   const endpoint = readSavedEndpoint();
-  const result = await startWarpTunnel({
+  await startWarpTunnel({
     mode: readSavedMode(), domains: readSavedSplitDomains(), proxy_port: 40000,
     endpoint: endpoint === "auto" ? undefined : endpoint, game_filter: readExcludeGames(),
   });
-  if (!result.ok || !result.running) throw new Error(result.error || result.last_error || "Туннель не запустился.");
 }
 
 export function useCloudflareWarp() {
@@ -264,33 +263,14 @@ export function useCloudflareWarp() {
       const endpointParam = endpointVal && endpointVal !== "auto" ? endpointVal : undefined;
       const gfVal = overrideGameFilter !== undefined ? overrideGameFilter : gameFilter;
 
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 35000);
       try {
-
-        const response = await fetch(`${PRIMECORE_BASE}/api/warp/tunnel/start`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            mode: targetMode,
-            domains: domainsList,
-            proxy_port: 40000,
-            endpoint: endpointParam,
-            game_filter: Boolean(gfVal),
-          }),
-          signal: controller.signal,
+        const data = await startWarpTunnel({
+          mode: targetMode,
+          domains: domainsList,
+          proxy_port: 40000,
+          endpoint: endpointParam,
+          game_filter: Boolean(gfVal),
         });
-
-        let data: WarpTunnelStatus | null = null;
-        try {
-          data = (await response.json()) as WarpTunnelStatus;
-        } catch {
-          data = null;
-        }
-
-        if (!response.ok || !data?.ok || !data.running) {
-          throw new Error(data?.error || data?.last_error || `HTTP ${response.status}`);
-        }
 
         connectTimestampRef.current = Date.now();
         const confirmed = await refreshAwgTunnel();
@@ -310,12 +290,11 @@ export function useCloudflareWarp() {
         );
       } catch (e) {
         const msg =
-          (e as Error).name === "AbortError"
+          (e as Error).name === "TimeoutError"
             ? "превышен таймаут подключения"
             : (e as Error).message;
         setError(`Не удалось подключить встроенный туннель WARP: ${msg}`);
       } finally {
-        clearTimeout(timeout);
         setAwgBusy(false);
       }
     },

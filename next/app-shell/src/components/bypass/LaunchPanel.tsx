@@ -17,7 +17,6 @@ export function LaunchPanel({ model }: { model: BypassModel }) {
         <Notice
           tone="warn"
           actions={
-            model.platformKnown && !model.isWindows ? (
               <button
                 type="button"
                 className="btn btn--accent btn--sm"
@@ -26,12 +25,9 @@ export function LaunchPanel({ model }: { model: BypassModel }) {
               >
                 {model.granting ? "Жду…" : "Разрешить"}
               </button>
-            ) : undefined
           }
         >
-          {model.isWindows
-            ? "Нужны права администратора: перезапустите приложение — оно само их запросит."
-            : "Нужны права администратора. Пароль спросят один раз."}
+          Нужны права администратора. Пароль спросят один раз.
         </Notice>
       )}
 

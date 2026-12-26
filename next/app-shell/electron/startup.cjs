@@ -1,5 +1,11 @@
 const { setTimeout: delay } = require("node:timers/promises");
 
+function tokenIsElevated(groups) {
+  const match = /\bS-1-16-(\d+)\b/.exec(groups);
+  if (!match) throw new Error("Windows не вернула уровень целостности процесса.");
+  return Number(match[1]) >= 12288;
+}
+
 function elevationArgs(argv, packaged, extraArgs = []) {
   const args = packaged ? ["--pb-run"] : argv.slice(1).filter((arg) => arg !== "--pb-resume-bypass");
   if (packaged && argv.includes("--pb-autostart")) args.push("--pb-autostart");
@@ -46,4 +52,4 @@ async function waitForCore(base, child, binary) {
   }
 }
 
-module.exports = { elevationArgs, checkHealth, waitForCore };
+module.exports = { tokenIsElevated, elevationArgs, checkHealth, waitForCore };

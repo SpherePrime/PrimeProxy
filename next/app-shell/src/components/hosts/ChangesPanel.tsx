@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { filesBridge } from "../../electronBridge";
 import { IconCheck, IconExternal, IconRefresh } from "../Icons";
 import { Notice } from "../ui/Notice";
@@ -8,6 +9,18 @@ import type { HostsModel } from "./useHosts";
 export function ChangesPanel({ model }: { model: HostsModel }) {
   const file = model.file;
   const files = filesBridge();
+  const [openError, setOpenError] = useState("");
+
+  async function openFile() {
+    if (!files || !file) return;
+    setOpenError("");
+    try {
+      const result = await files.open(file.path);
+      if (!result.ok) throw new Error(result.error || file.path);
+    } catch (error) {
+      setOpenError(`Не удалось открыть hosts: ${(error as Error).message}`);
+    }
+  }
 
   return (
     <Panel
@@ -19,7 +32,7 @@ export function ChangesPanel({ model }: { model: HostsModel }) {
             <button
               type="button"
               className="btn btn--ghost btn--icon"
-              onClick={() => void files.open(file.path)}
+              onClick={openFile}
               aria-label="Открыть файл hosts"
               title="Открыть файл hosts"
             >
@@ -39,6 +52,7 @@ export function ChangesPanel({ model }: { model: HostsModel }) {
         </>
       }
     >
+      {openError && <Notice tone="error">{openError}</Notice>}
       {model.repairs.length > 0 && (
         <Notice tone="warn">
           В hosts остались локальные адреса 127.0.0.2. При применении они будут заменены через Cloudflare DNS

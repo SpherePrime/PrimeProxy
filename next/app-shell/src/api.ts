@@ -1,5 +1,5 @@
 import { createHostsQueue, limitConcurrency } from "./hostsQueue";
-import { getApiBase } from "./electronBridge";
+import { getApiBase, requestAdmin } from "./electronBridge";
 
 // Адрес Rust-ядра (sidecar primecore-server).
 const BASE = getApiBase() || import.meta.env.VITE_API || "http://127.0.0.1:7290";
@@ -79,8 +79,8 @@ export const FILTERS = [
 ] as const;
 
 export async function fetchProviders(): Promise<Providers> {
-  const response = await fetch(`${BASE}/api/dns/providers`);
-  if (!response.ok) throw new Error(`сервер ответил ${response.status}`);
+  const response = await fetch(`${BASE}/api/dns/providers`, { signal: AbortSignal.timeout(8000) });
+  if (!response.ok) throw await errorFrom(response);
   const body = await response.json();
   return body.providers;
 }
@@ -132,7 +132,8 @@ export interface WsStatus {
   preset: string | null;
   names?: string[] | null;
   qnum: number | null;
-  root: boolean;
+  root: boolean | null;
+  privilege_error?: string;
   /** Платформа ядра: `windows`, `linux`, … — от неё зависит текст и поля. */
   platform?: string;
   /** Движок обхода: `winws2` на Windows, `nfqws2` на unix. */
@@ -147,14 +148,14 @@ export interface WsLogs {
 
 export interface WsStartResult {
   ok: boolean;
-  pid?: number;
-  names?: string[];
+  pid: number;
+  names: string[];
 }
 
 // Ошибка старта: помимо сообщения может нести «хвост» вывода dry-run.
 export class WsStartError extends Error {
   tail?: string;
-  constructor(message: string, tail?: string) {
+  constructor(message: string, readonly status: number, tail?: string) {
     super(message);
     this.name = "WsStartError";
     this.tail = tail;
@@ -166,6 +167,8 @@ async function errorFrom(response: Response): Promise<Error> {
   try {
     const body = await response.json();
     if (body && typeof body.error === "string") return new Error(body.error);
+    if (body && typeof body.last_error === "string") return new Error(body.last_error);
+    if (body && typeof body.message === "string") return new Error(body.message);
   } catch (_) {
     // тело не json — покажем просто статус
   }
@@ -218,6 +221,7 @@ export async function startWs(
   gameFilter?: boolean,
 ): Promise<WsStartResult> {
   const response = await fetch(`${BASE}/api/ws/start`, {
+    signal: AbortSignal.timeout(35000),
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -237,9 +241,11 @@ export async function startWs(
     } catch (_) {
       // тело не json — покажем просто статус
     }
-    throw new WsStartError(message, tail);
+    throw new WsStartError(message, response.status, tail);
   }
-  return response.json();
+  const data = await response.json();
+  if (!data.ok || !Number.isInteger(data.pid)) throw new WsStartError(data.error || "Ядро не подтвердило запуск движка.", response.status);
+  return data;
 }
 
 export async function stopWs(): Promise<{ ok: boolean }> {
@@ -271,10 +277,11 @@ export type SiteStatus = "ok" | "blocked" | "slow";
 export interface SiteCheckResult {
   domain: string;
   status: SiteStatus;
-  ms: number;
+  ms: number | null;
 }
 
 export interface CheckSitesStatus {
+  started_at: number | null;
   done: boolean;
   results: SiteCheckResult[];
 }
@@ -283,21 +290,24 @@ export interface CheckSitesStatus {
 export async function fetchCheckSites(
   domains: string[],
   options?: { timeoutMs?: number; attempts?: number },
-): Promise<{ ok: boolean; total: number }> {
+): Promise<{ ok: boolean; count: number; started_at: number }> {
   const payload: { domains: string[]; timeout_ms?: number; attempts?: number } = { domains };
   if (typeof options?.timeoutMs === "number") payload.timeout_ms = options.timeoutMs;
   if (typeof options?.attempts === "number") payload.attempts = options.attempts;
   const response = await fetch(`${BASE}/api/check/sites`, {
+    signal: AbortSignal.timeout(8000),
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   });
   if (!response.ok) throw await errorFrom(response);
-  return response.json();
+  const result = await response.json();
+  if (!result.ok) throw new Error(result.error || "Ядро не подтвердило запуск проверки.");
+  return result;
 }
 
 export async function fetchCheckStatus(): Promise<CheckSitesStatus> {
-  const response = await fetch(`${BASE}/api/check/sites/status`);
+  const response = await fetch(`${BASE}/api/check/sites/status`, { signal: AbortSignal.timeout(8000) });
   if (!response.ok) throw await errorFrom(response);
   return response.json();
 }
@@ -359,6 +369,7 @@ export class DnsSetError extends Error {
 
 export async function setDns(servers: string[], ifname = "", reset = false): Promise<{ ok: boolean }> {
   const response = await fetch(`${BASE}/api/dns/set`, {
+    signal: AbortSignal.timeout(30000),
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ servers, ifname: ifname || undefined, reset }),
@@ -367,7 +378,9 @@ export async function setDns(servers: string[], ifname = "", reset = false): Pro
     const cause = await errorFrom(response);
     throw new DnsSetError(cause.message, response.status);
   }
-  return response.json();
+  const data = await response.json();
+  if (!data.ok) throw new Error(data.error || "Ядро не подтвердило изменение DNS.");
+  return data;
 }
 
 // ---------------------------------------------------------------------------
@@ -463,6 +476,8 @@ export interface HostsApplyResponse {
   blocked_count: number;
 }
 
+export class HostsPermissionError extends Error {}
+
 export const updateHosts = createHostsQueue(fetchHostsFile, applyHosts);
 
 async function applyHosts(
@@ -475,8 +490,11 @@ async function applyHosts(
     body: JSON.stringify({ rows, allow_ipv6: true, expected_rows: previous }),
     signal: AbortSignal.timeout(15000),
   });
+  if (response.status === 403) throw new HostsPermissionError((await errorFrom(response)).message);
   if (!response.ok) throw await errorFrom(response);
-  return response.json();
+  const data = await response.json();
+  if (!data.ok) throw new Error(data.error || "Ядро не подтвердило запись hosts.");
+  return data;
 }
 
 export interface LogAnalyzeResponse {
@@ -675,12 +693,21 @@ export async function startWarpTunnel(opts: {
   proxy_port?: number;
   endpoint?: string;
 }): Promise<WarpTunnelStatus> {
-  return request<WarpTunnelStatus>("/api/warp/tunnel/start", {
+  if (opts.mode !== "proxy") {
+    const status = await fetchWsStatus();
+    if (status.platform === "windows") {
+      if (status.root === null) throw new Error(status.privilege_error || "Не удалось определить права ядра.");
+      if (!status.root && !(await requestAdmin())) throw new Error("После перезапуска включите WARP ещё раз.");
+    }
+  }
+  const result = await request<WarpTunnelStatus>("/api/warp/tunnel/start", {
     signal: AbortSignal.timeout(35000),
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(opts),
   });
+  if (!result.ok || !result.running) throw new Error(result.error || result.last_error || "Туннель не запустился.");
+  return result;
 }
 
 export async function stopWarpTunnel(): Promise<WarpTunnelStatus> {

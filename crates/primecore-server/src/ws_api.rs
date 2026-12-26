@@ -37,6 +37,7 @@ use serde_json::{json, Value};
 
 use crate::App;
 
+const ENGINE_NAME: &str = if cfg!(windows) { "winws2" } else { "nfqws2" };
 /// Ёмкость кольцевого буфера журнала.
 const LOG_CAPACITY: usize = 2000;
 /// Метка пакета nfqws2 (`NFQWS2_DESYNC_MARK`, та же в правилах nft).
@@ -163,6 +164,10 @@ pub struct DryRunFailure {
 pub trait PrivilegedExecutor: Send + Sync {
     /// Демон `privd` отвечает? Ошибка — человеко-читаемый текст.
     fn ping(&self) -> Result<(), String>;
+    fn check_start_access(&self) -> Result<(), (StatusCode, String)> {
+        self.ping()
+            .map_err(|_| (StatusCode::CONFLICT, NO_PRIVILEGE_ERROR.to_string()))
+    }
     /// Применяет полный текст правил (`nft -f -`). Ошибка — текст.
     fn run_nft_script(&self, text: &str) -> Result<(), String>;
     /// Удаляет таблицу `inet zapret2`. Отсутствие таблицы — не ошибка
@@ -339,6 +344,10 @@ impl PrivilegedExecutor for WindowsExecutor {
         Ok(())
     }
 
+    fn check_start_access(&self) -> Result<(), (StatusCode, String)> {
+        check_windivert_access(crate::win_tools::is_elevated())
+    }
+
     fn run_nft_script(&self, _text: &str) -> Result<(), String> {
         // nftables на Windows нет: правила пометки пакетов не нужны.
         Ok(())
@@ -354,8 +363,8 @@ impl PrivilegedExecutor for WindowsExecutor {
             .current_dir(&plan.cwd)
             .envs(&plan.env)
             .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
         configure_engine_command(&mut cmd, &plan.exe);
         let mut child = cmd
             .spawn()
@@ -366,12 +375,27 @@ impl PrivilegedExecutor for WindowsExecutor {
             })?;
         let pid = child.id();
         crate::win_tools::assign_process_to_job(pid);
+        let readers = [
+            startup_tail(child.stderr.take()),
+            startup_tail(child.stdout.take()),
+        ];
         let deadline = Instant::now() + Duration::from_millis(800);
         loop {
             match child.try_wait() {
-                Ok(Some(status)) => return Err(format!(
-                    "{} завершился при запуске ({status}). Проверьте драйвер WinDivert и файлы движка.", plan.exe
-                )),
+                Ok(Some(status)) => {
+                    let details = readers.iter().find_map(|reader| {
+                        reader
+                            .recv_timeout(Duration::from_millis(100))
+                            .ok()
+                            .filter(|s| !s.is_empty())
+                    });
+                    let reason = details.as_deref().unwrap_or(
+                        "Проверьте наличие файлов WinDivert и доступ к драйверу.",
+                    );
+                    return Err(format!(
+                        "{} завершился при запуске ({status}): {reason}", plan.exe
+                    ));
+                }
                 Ok(None) if Instant::now() >= deadline => break,
                 Ok(None) => std::thread::sleep(Duration::from_millis(40)),
                 Err(error) => {
@@ -430,6 +454,50 @@ impl PrivilegedExecutor for WindowsExecutor {
         }
         Ok(())
     }
+}
+
+#[cfg(windows)]
+fn check_windivert_access(elevated: Result<bool, String>) -> Result<(), (StatusCode, String)> {
+    match elevated {
+        Ok(true) => Ok(()),
+        Ok(false) => Err((
+            StatusCode::CONFLICT,
+            "Для запуска winws2 с драйвером WinDivert перезапустите PrimeBypass от имени администратора.".to_string(),
+        )),
+        Err(error) => Err((StatusCode::INTERNAL_SERVER_ERROR, error)),
+    }
+}
+
+// Читаем оба потока до выхода движка: закрытый или заполненный канал
+// может оборвать его работу. Храним только последние 4 КиБ диагностики.
+#[cfg(windows)]
+fn startup_tail(
+    stream: Option<impl std::io::Read + Send + 'static>,
+) -> std::sync::mpsc::Receiver<String> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    if let Some(mut stream) = stream {
+        std::thread::spawn(move || {
+            let mut buf = [0; 4096];
+            let mut tail = VecDeque::with_capacity(buf.len());
+            loop {
+                match stream.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        tail.drain(..(tail.len() + n).saturating_sub(buf.len()));
+                        tail.extend(&buf[..n]);
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(error) => {
+                        let _ = sender.send(format!("Не удалось прочитать вывод движка: {error}"));
+                        return;
+                    }
+                }
+            }
+            let text = String::from_utf8_lossy(tail.make_contiguous());
+            let _ = sender.send(dry_run_tail(text.trim(), 4));
+        });
+    }
+    receiver
 }
 
 /// Текст последней строки вывода одной строкой; пустой — «нет пояснений».
@@ -1237,14 +1305,11 @@ fn start_sync(state: &WsState, request: &StartRequest) -> Result<Value, (StatusC
     })?;
     let names = resolve_names(request)?;
 
-    // Демон `privd` должен отвечать: без него привилегированные операции
-    // невозможны, приглашаем нажать «Разрешить».
-    state.inner.executor.ping().map_err(|_error| {
-        (
-            StatusCode::CONFLICT,
-            Json(json!({ "error": NO_PRIVILEGE_ERROR })),
-        )
-    })?;
+    state
+        .inner
+        .executor
+        .check_start_access()
+        .map_err(|(status, error)| ws_error(status, error))?;
 
     // Пресеты: чтение, стрип, подстановка листов.
     let lists_dir = format!("{}/lists", state.inner.resources_dir);
@@ -1373,7 +1438,7 @@ fn start_sync(state: &WsState, request: &StartRequest) -> Result<Value, (StatusC
             }
             return Err((
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": format!("запуск nfqws2: {error}") })),
+                Json(json!({ "error": format!("запуск {ENGINE_NAME}: {error}") })),
             ));
         }
     };
@@ -1494,18 +1559,23 @@ pub async fn status(State(state): State<WsState>) -> Json<Value> {
         None => false,
     };
     let running = record.is_some() && alive;
-    Json(json!({
+    let root = is_root();
+    let mut answer = json!({
         "running": running,
         "pid": pid.filter(|_| running),
         "preset": running.then(|| record.as_ref().expect("запись есть").0.join(" + ")),
         "names": running.then(|| record.as_ref().expect("запись есть").0.clone()),
         "qnum": running.then(|| record.as_ref().expect("запись есть").2),
-        "root": is_root(),
+        "root": root.as_ref().ok(),
         // Интерфейсу нужна платформа: на Windows нет ни polkit, ни qnum —
         // движок winws2 фильтрует сам через WinDivert.
         "platform": std::env::consts::OS,
-        "engine": if cfg!(windows) { "winws2" } else { "nfqws2" },
-    }))
+        "engine": ENGINE_NAME,
+    });
+    if let Err(error) = root {
+        answer["privilege_error"] = json!(error);
+    }
+    Json(answer)
 }
 
 #[derive(Deserialize)]
@@ -1541,7 +1611,12 @@ pub async fn logs(State(state): State<WsState>, Query(query): Query<LogsQuery>) 
 /// `granted` — состояние валидно (не старше 12 часов) И демон `privd`
 /// отвечает на сокете; `needs_prompt` — по сохранённому состоянию
 /// (`needs_prompt(state, now)`, TTL 12 часов).
-pub async fn privilege(State(state): State<WsState>) -> Json<Value> {
+pub async fn privilege(
+    State(state): State<WsState>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    if cfg!(windows) {
+        return windows_privilege(is_root());
+    }
     let sock = state.inner.sock_path.clone();
     let state_dir = state.inner.state_dir.clone();
     // Соединение с сокетом — блокирующий вызов: выносим из async.
@@ -1554,23 +1629,23 @@ pub async fn privilege(State(state): State<WsState>) -> Json<Value> {
                 "error": format!("фоновая задача не отработала: {error}"),
             })
         });
-    Json(answer)
+    Ok(Json(answer))
+}
+
+fn windows_privilege(
+    elevated: Result<bool, String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let granted = elevated.map_err(|error| ws_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    Ok(Json(json!({
+        "granted": granted,
+        "needs_prompt": !granted,
+        "helper": [],
+        "sock": "",
+    })))
 }
 
 /// Сборка статуса привилегий (блокирующая часть ручки).
 fn privilege_info(sock: &str, state_dir: &str) -> Value {
-    // Windows: постоянного демона привилегий нет — права даёт сам процесс
-    // (запуск от администратора). Поэтому «выдавать» нечего: сообщаем
-    // фактическое состояние повышения и ничего не просим у пользователя,
-    // иначе интерфейс пытался бы поднять несуществующий `privd`.
-    if cfg!(windows) {
-        return json!({
-            "granted": is_root(),
-            "needs_prompt": false,
-            "helper": helper_command(has_pkexec),
-            "sock": sock,
-        });
-    }
     let saved = load_state(Path::new(state_dir)).ok().flatten();
     let now = now_epoch_s();
     let state_valid = saved
@@ -1597,7 +1672,7 @@ pub async fn privilege_grant(
     State(state): State<WsState>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     if cfg!(windows) {
-        if is_root() {
+        if is_root().map_err(|error| ws_error(StatusCode::INTERNAL_SERVER_ERROR, error))? {
             return Ok(Json(json!({ "ok": true, "helper": [] })));
         }
         return Err(ws_error(StatusCode::FORBIDDEN, "Перезапустите PrimeBypass от имени администратора.".to_string()));
@@ -2288,32 +2363,19 @@ pub(crate) fn ws_error(status: StatusCode, message: String) -> (StatusCode, Json
     (status, Json(json!({ "error": message })))
 }
 
-/// `true`, если процесс работает под root (euid == 0) — поле `root` статуса.
-#[must_use]
-pub fn is_root() -> bool {
+fn is_root() -> Result<bool, String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        std::fs::metadata("/proc/self")
-            .map(|metadata| metadata.uid() == 0)
-            .unwrap_or(false)
+        Ok(std::fs::metadata("/proc/self").is_ok_and(|metadata| metadata.uid() == 0))
     }
     #[cfg(windows)]
     {
-        // Повышен ли процесс: `whoami /groups` показывает уровень
-        // обязательного контроля, S-1-16-12288 — High (запуск от имени
-        // администратора). SID не переводится, поэтому проверка не зависит
-        // от языка системы.
-        crate::win_tools::system_command("whoami")
-            .arg("/groups")
-            .stdin(std::process::Stdio::null())
-            .output()
-            .map(|output| output.status.success() && String::from_utf8_lossy(&output.stdout).contains("S-1-16-12288"))
-            .unwrap_or(false)
+        crate::win_tools::is_elevated()
     }
     #[cfg(not(any(unix, windows)))]
     {
-        false
+        Ok(false)
     }
 }
 
@@ -2907,7 +2969,8 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-        assert!(answer["error"].as_str().is_some());
+        let engine = if cfg!(windows) { "winws2" } else { "nfqws2" };
+        assert_eq!(answer["error"], format!("запуск {engine}: spawn сорвался"));
 
         // Демон не числится запущенным, таблица убрана обратно.
         let (status, answer) = get(crate::router(app.clone()), "/api/ws/status").await;
@@ -3017,6 +3080,41 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_privilege_matches_process_token_and_status() {
+        let elevated = crate::win_tools::is_elevated().expect("проверка токена процесса");
+        let router = crate::build_router();
+        let (status, info) = get(router.clone(), "/api/ws/privilege").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(info["granted"], elevated);
+        assert_eq!(info["needs_prompt"], !elevated);
+        assert_eq!(info["helper"], json!([]));
+        let (status, info) = get(router.clone(), "/api/ws/status").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(info["root"], elevated);
+        assert_eq!(info["engine"], "winws2");
+        let (status, _) = post_json(router, "/api/ws/privilege/grant", "").await;
+        assert_eq!(status, if elevated { StatusCode::OK } else { StatusCode::FORBIDDEN });
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_access_distinguishes_denial_from_probe_failure() {
+        let info = windows_privilege(Ok(false)).unwrap();
+        assert_eq!(info["needs_prompt"], true);
+        assert_eq!(info["granted"], false);
+        assert!(check_windivert_access(Ok(true)).is_ok());
+        let (status, reason) = check_windivert_access(Ok(false)).unwrap_err();
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(reason.contains("WinDivert") && reason.contains("администратора"));
+        let error = "Сбой GetTokenInformation".to_string();
+        let (status, info) = windows_privilege(Err(error.clone())).unwrap_err();
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(info["error"], error);
+        assert_eq!(check_windivert_access(Err(error.clone())).unwrap_err(), (status, error));
+    }
+
     /// Windows-руки обхода: демона нет, nft нет, движок — обычный процесс.
     /// Проверяем на живом процессе, чтобы spawn/kill/статус были настоящими.
     #[cfg(windows)]
@@ -3058,17 +3156,28 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn startup_diagnostics_are_bounded_and_keep_the_final_failure() {
+        let output = format!("{}\nWinDivert error 5", "x".repeat(128 * 1024));
+        let tail = startup_tail(Some(std::io::Cursor::new(output))).recv().unwrap();
+        assert_eq!(tail.len(), 4096);
+        assert!(tail.ends_with("WinDivert error 5"));
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn windows_executor_rejects_an_immediate_exit() {
         let root = std::env::var("SystemRoot").unwrap();
         let plan = Nfqws2LaunchPlan {
             exe: format!("{root}\\System32\\cmd.exe"),
-            args: ["/D", "/C", "exit", "/B", "23"].into_iter().map(String::from).collect(),
+            args: ["/D", "/C", "echo WinDivertOpen-failure 1>&2 & exit /B 23"]
+                .into_iter().map(String::from).collect(),
             env: BTreeMap::new(),
             cwd: root,
             pidfile: String::new(),
         };
         let failure = WindowsExecutor::new().run_daemon(&plan).err().expect("ранний выход");
         assert!(failure.contains("23"), "{failure}");
+        assert!(failure.contains("WinDivertOpen-failure"), "{failure}");
     }
 
     /// Ошибка 740 (`ERROR_ELEVATION_REQUIRED`) объясняется словами, а не сырым

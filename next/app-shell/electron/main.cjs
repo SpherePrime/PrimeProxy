@@ -11,7 +11,7 @@ const path = require("path");
 const fs = require("fs");
 const { writeSettings, commitSettings } = require("./settings.cjs");
 const { installerMode, openInstallerWindow } = require("./installer.cjs");
-const { elevationArgs, checkHealth, waitForCore } = require("./startup.cjs");
+const { tokenIsElevated, elevationArgs, checkHealth, waitForCore } = require("./startup.cjs");
 const { createWarpController } = require("./warp.cjs");
 const net = require("net");
 const { pathToFileURL } = require("node:url");
@@ -110,27 +110,23 @@ function sidecarPath() {
 // Установленная оболочка запрашивает UAC до запуска ядра. При отказе
 // доступны непривилегированные функции, повторный запрос — по кнопке.
 
-const HIGH_INTEGRITY_SID = "S-1-16-12288";
 const WINDOWS_DIR = process.env.SystemRoot || "C:\\Windows";
 const SYSTEM32 = path.join(WINDOWS_DIR, "System32");
 const EXPLORER = path.join(WINDOWS_DIR, "explorer.exe");
 const WHOAMI = path.join(SYSTEM32, "whoami.exe");
 const POWERSHELL = path.join(SYSTEM32, "WindowsPowerShell", "v1.0", "powershell.exe");
 
-// Повышен ли текущий процесс: `whoami /groups` показывает уровень
-// обязательного контроля, S-1-16-12288 — High («от имени администратора»).
-// Тот же признак использует ядро в /api/ws/privilege.
 function isElevated() {
   if (process.platform !== "win32") return true;
+  const options = { encoding: "utf8", windowsHide: true, timeout: 5000 };
   try {
-    const groups = execFileSync(WHOAMI, ["/groups"], {
-      encoding: "utf8",
-      windowsHide: true,
-    });
-    return groups.includes(HIGH_INTEGRITY_SID);
+    return tokenIsElevated(execFileSync(WHOAMI, ["/groups", "/fo", "csv", "/nh"], options));
   } catch (error) {
-    console.error(`не удалось определить права: ${error.message}`);
-    return false;
+    console.warn(`whoami: ${error.message}`);
+    const script = "$p = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent()); $p.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)";
+    const result = execFileSync(POWERSHELL, ["-NoProfile", "-NonInteractive", "-Command", script], options).trim();
+    if (!/^(True|False)$/i.test(result)) throw new Error("Windows не подтвердила уровень прав процесса.");
+    return result.toLowerCase() === "true";
   }
 }
 
@@ -144,7 +140,7 @@ function relaunchElevated(extraArgs = []) {
     "$ErrorActionPreference = 'Stop'",
     `$start = @{ FilePath = '${process.execPath.replace(/'/g, "''")}'; WorkingDirectory = '${(app.isPackaged ? path.dirname(process.execPath) : process.cwd()).replace(/'/g, "''")}'; Verb = 'RunAs' }`,
     args ? `$start.ArgumentList = '${args.replace(/'/g, "''")}'` : "",
-    "Start-Process @start",
+    "try { Start-Process @start } catch { if ($_.Exception.NativeErrorCode -eq 1223 -or $_.Exception.InnerException.NativeErrorCode -eq 1223) { exit 1223 }; throw }",
   ]
     .filter(Boolean)
     .join("; ");
@@ -155,6 +151,11 @@ function relaunchElevated(extraArgs = []) {
     });
   } catch (error) {
     if (!app.requestSingleInstanceLock()) app.exit(0);
+    if (error.status !== 1223) {
+      elevationError = `Windows не смогла выполнить запуск от имени администратора (${error.code || error.status}). Проверьте доступ к PowerShell и службе UAC.`;
+    } else {
+      elevationError = "Запрос прав отменён. Приложение осталось в ограниченном режиме.";
+    }
     console.error(`повышение прав не выполнено: ${error.message}`);
     return false;
   }
@@ -192,7 +193,8 @@ function startSidecar(binary) {
 async function runningCoreIsElevated() {
   if (!(await checkHealth(BASE))) return null;
   const response = await fetch(`${BASE}/api/ws/privilege`, { signal: AbortSignal.timeout(1500), redirect: "error" });
-  const data = response.ok ? await response.json() : null;
+  const data = await response.json();
+  if (!response.ok && data?.error) throw new Error(data.error);
   if (typeof data?.granted !== "boolean") throw new Error(`Не удалось проверить права ядра на порту ${PORT}. Обновите или закройте запущенное ядро.`);
   return data.granted;
 }
@@ -294,7 +296,7 @@ ipcMain.handle("app:elevate", async (_event, options = {}) => {
     return { ok: false, error: "Ядро не запущено с правами администратора. Закройте его и перезапустите PrimeBypass." };
   }
   if (!relaunchElevated(options.autostart === false ? [] : [RESUME_BYPASS])) {
-    return { ok: false, error: "Запрос прав отклонён — без них действие не выполнить." };
+    return { ok: false, error: elevationError };
   }
   app.isQuitting = true;
   setTimeout(() => app.exit(0), 150);
@@ -764,6 +766,7 @@ async function createWindow() {
 }
 
 let restrictedStartup = false;
+let elevationError = "";
 function startupFailed(error) {
   if (app.isQuitting) return;
   app.isQuitting = true;
@@ -786,6 +789,7 @@ app.whenReady().then(async () => {
       return;
     }
     restrictedStartup = true;
+    if (elevationError && !elevationError.includes("отменён")) dialog.showErrorBox("Ограниченный режим", elevationError);
     autostartPending = false;
   }
 

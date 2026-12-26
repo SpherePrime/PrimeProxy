@@ -109,7 +109,7 @@ fn apply_to_path(
     static WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _guard = WRITE_LOCK.lock().map_err(|_| internal("запись hosts недоступна".into()))?;
     let current = std::fs::read_to_string(path)
-        .map_err(|error| internal(format!("hosts не прочитан, запись отменена: {error}")))?;
+        .map_err(|error| internal(format!("hosts не прочитан ({path}), запись отменена: {error}")))?;
     let input_lines: primecore_hosts::Lines =
         current.split_inclusive('\n').map(str::to_string).collect();
     if let Some(expected) = request.expected_rows {
@@ -160,16 +160,22 @@ fn write_hosts_content(
     static SEQUENCE: AtomicUsize = AtomicUsize::new(0);
 
     let target = std::path::Path::new(path);
-    if target.exists() {
+    if target.try_exists().map_err(|error| {
+        map_windows_write_error(&error, "не удалось проверить файл hosts", target)
+    })? {
         let backup = std::path::PathBuf::from(format!("{path}.primebak"));
-        if !backup.exists() {
-            std::fs::copy(target, &backup)
-                .map_err(|error| map_windows_write_error(&error, "бэкап hosts не создан"))?;
+        if !backup.try_exists().map_err(|error| {
+            map_windows_write_error(&error, "не удалось проверить резервную копию", &backup)
+        })? {
+            std::fs::copy(target, &backup).map_err(|error| {
+                map_windows_write_error(&error, "не удалось создать резервную копию hosts", &backup)
+            })?;
         }
     }
     if let Some(parent) = target.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent)
-            .map_err(|error| map_windows_write_error(&error, "каталог hosts не создан"))?;
+        std::fs::create_dir_all(parent).map_err(|error| {
+            map_windows_write_error(&error, "не удалось создать каталог hosts", parent)
+        })?;
     }
     let file_name = target
         .file_name()
@@ -177,23 +183,23 @@ fn write_hosts_content(
         .unwrap_or("hosts");
     let seq = SEQUENCE.fetch_add(1, Ordering::Relaxed);
     let temp = target.with_file_name(format!("{file_name}.{}.{seq}.tmp", std::process::id()));
-    match std::fs::write(&temp, content.as_bytes()) {
-        Ok(()) => {
-            if let Err(rename_error) = std::fs::rename(&temp, target) {
-                let _ = std::fs::remove_file(&temp);
-                if rename_error.kind() == std::io::ErrorKind::PermissionDenied {
-                    return Err(forbidden_hosts());
-                }
-                // На Windows файл hosts бывает открыт системным кэшем/антивирусом —
-                // если переименование не прошло, перезаписываем напрямую на месте.
-                std::fs::write(target, content.as_bytes())
-                    .map_err(|error| map_windows_write_error(&error, "файл hosts не записан"))?;
-            }
+    if let Err(error) = std::fs::write(&temp, content.as_bytes()) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(map_windows_write_error(&error, "не удалось записать временный файл hosts", &temp));
+    }
+    if let Err(error) = std::fs::rename(&temp, target) {
+        let _ = std::fs::remove_file(&temp);
+        if error.kind() == std::io::ErrorKind::PermissionDenied {
+            return Err(map_windows_write_error(&error, "не удалось заменить файл hosts", target));
         }
-        Err(error) => {
-            let _ = std::fs::remove_file(&temp);
-            return Err(map_windows_write_error(&error, "файл hosts не записан"));
-        }
+        // Если файл открыт системным кэшем, пробуем запись на месте.
+        std::fs::write(target, content.as_bytes()).map_err(|write_error| {
+            map_windows_write_error(
+                &write_error,
+                &format!("не удалось заменить hosts ({error}) и записать файл напрямую"),
+                target,
+            )
+        })?;
     }
     Ok(())
 }
@@ -223,21 +229,32 @@ fn write_hosts_content(
 }
 
 #[cfg(windows)]
-fn forbidden_hosts() -> (StatusCode, Json<Value>) {
-    (
-        StatusCode::FORBIDDEN,
-        Json(json!({
-            "error": "нет прав для записи в hosts — перезапустите приложение от имени администратора"
-        })),
-    )
+fn map_windows_write_error(
+    error: &std::io::Error,
+    operation: &str,
+    path: &std::path::Path,
+) -> (StatusCode, Json<Value>) {
+    let message = format!("{operation} ({}): {error}", path.display());
+    if error.kind() != std::io::ErrorKind::PermissionDenied {
+        return internal(message);
+    }
+    windows_access_denied(message, crate::win_tools::is_elevated())
 }
 
 #[cfg(windows)]
-fn map_windows_write_error(error: &std::io::Error, prefix: &str) -> (StatusCode, Json<Value>) {
-    if error.kind() == std::io::ErrorKind::PermissionDenied {
-        forbidden_hosts()
-    } else {
-        internal(format!("{prefix}: {error}"))
+fn windows_access_denied(
+    message: String,
+    elevated: Result<bool, String>,
+) -> (StatusCode, Json<Value>) {
+    match elevated {
+        Ok(false) => crate::ws_api::ws_error(
+            StatusCode::FORBIDDEN,
+            format!("{message}. Перезапустите PrimeBypass от имени администратора."),
+        ),
+        Ok(true) => internal(format!(
+            "{message}. Проверьте права доступа, атрибут «только чтение» и защиту файла."
+        )),
+        Err(reason) => internal(format!("{message}. {reason}")),
     }
 }
 
@@ -322,7 +339,7 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn windows_write_creates_backup_once_and_maps_permission_denied() {
+    fn windows_write_creates_backup_once() {
         let dir = std::env::temp_dir().join(format!("primecore-hosts-win-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("tmpdir создан");
         let hosts = dir.join("hosts");
@@ -349,13 +366,34 @@ mod tests {
             .expect("hosts обновлён")
             .contains("b.test"));
 
-        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
-        let (status, payload) = map_windows_write_error(&denied, "ошибка");
-        assert_eq!(status, StatusCode::FORBIDDEN);
-        assert!(payload["error"]
-            .as_str()
-            .is_some_and(|msg| msg.contains("администратора")));
-
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_hosts_errors_preserve_cause_and_only_prompt_if_not_elevated() {
+        let path = std::path::Path::new(r"C:\test\hosts.primebak");
+        let operation = "не удалось создать резервную копию";
+        let error = std::io::Error::from_raw_os_error(32);
+        let (status, body) = map_windows_write_error(&error, operation, path);
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        let text = body["error"].as_str().unwrap();
+        assert!(text.contains(operation) && text.contains(r"C:\test\hosts.primebak"));
+        assert!(text.contains("32") && !text.contains("администратора"));
+
+        let denial = format!("{operation}: {}", std::io::Error::from_raw_os_error(5));
+        for elevated in [Ok(true), Err("Сбой OpenProcessToken".to_string())] {
+            let (status, body) = windows_access_denied(denial.clone(), elevated.clone());
+            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+            let text = body["error"].as_str().unwrap();
+            assert!(text.contains(&denial) && !text.contains("администратора"));
+            if let Err(reason) = elevated {
+                assert!(text.contains(&reason));
+            }
+        }
+        let (status, body) = windows_access_denied(denial.clone(), Ok(false));
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let text = body["error"].as_str().unwrap();
+        assert!(text.contains(&denial) && text.contains("администратора"));
     }
 }

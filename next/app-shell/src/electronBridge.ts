@@ -139,6 +139,14 @@ export function elevationBridge(): ElevationBridge | undefined {
   return shellApi()?.elevation;
 }
 
+export async function requestAdmin(autostart = false): Promise<boolean> {
+  const bridge = elevationBridge();
+  if (!bridge) throw new Error("Запустите PrimeBypass от имени администратора.");
+  const result = await bridge.request({ autostart });
+  if (!result.ok) throw new Error(result.error || "Windows не предоставила права администратора.");
+  return Boolean(result.already);
+}
+
 export function filesBridge(): FilesBridge | undefined {
   return shellApi()?.files;
 }

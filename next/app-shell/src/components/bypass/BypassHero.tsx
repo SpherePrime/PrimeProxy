@@ -19,8 +19,14 @@ function stateCopy(model: BypassModel) {
   if (model.elevating) {
     return {
       word: <>Подтвердите права…</>,
-      note: "Windows спрашивает разрешение. После «Да» приложение перезапустится и сразу включит обход.",
+      note: "Windows спрашивает разрешение. После подтверждения приложение перезапустится с правами администратора.",
     };
+  }
+  if (model.benchmarkingTarget) {
+    return { word: <>Живой тест…</>, note: `Проверяем профили для ${model.benchmarkingTarget}.` };
+  }
+  if (model.changingWarp) {
+    return { word: <>Настройка WARP…</>, note: "Проверяем маршруты выбранных сервисов." };
   }
   if (model.busy) {
     return {
@@ -66,7 +72,7 @@ export function BypassHero({ model }: { model: BypassModel }) {
       <PowerButton
         on={model.running}
         busy={model.busy}
-        disabled={!model.status || !model.presets.length || model.offline || model.autoRunning}
+        disabled={!model.status || (!model.running && model.status.root === null) || !model.presets.length || model.offline || model.autoRunning}
         label={model.busy ? "подождите" : model.running ? "выключить" : "включить"}
         onClick={() => void (model.running ? model.stop() : model.start())}
       />

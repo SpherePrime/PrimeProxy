@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { updateHosts, fetchHostsFile, HostsApplyResponse, HostsFileResponse } from "../../api";
+import { requestAdmin } from "../../electronBridge";
+import { HostsPermissionError, updateHosts, fetchHostsFile, HostsApplyResponse, HostsFileResponse } from "../../api";
 import { resolveHostsRows } from "../bypass/targetDns";
 import { CATEGORIES, countIn, Service, SERVICES } from "../../data/hostsServices";
 
@@ -120,8 +121,17 @@ export function useHosts() {
       setNotice(result ? "Изменения записаны в hosts." : "Изменения уже применены.");
       await load();
     } catch (e) {
-      setError(String(e instanceof Error ? e.message : e));
       setConfirmOpen(false);
+      if (e instanceof HostsPermissionError) {
+        try {
+          if (await requestAdmin()) setError(e.message);
+          else setNotice("После перезапуска повторите запись в hosts.");
+        } catch (error) {
+          setError((error as Error).message);
+        }
+      } else {
+        setError(String(e instanceof Error ? e.message : e));
+      }
     } finally {
       setBusy(false);
     }

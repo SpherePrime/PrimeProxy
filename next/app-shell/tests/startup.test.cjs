@@ -3,7 +3,15 @@ const assert = require("node:assert/strict");
 const { createServer } = require("node:http");
 const { spawn } = require("node:child_process");
 const { once } = require("node:events");
-const { elevationArgs, checkHealth, waitForCore } = require("../electron/startup.cjs");
+const { tokenIsElevated, elevationArgs, checkHealth, waitForCore } = require("../electron/startup.cjs");
+
+test("Windows integrity level distinguishes a filtered token, elevated processes and probe failure", () => {
+  assert.equal(tokenIsElevated('"Administrators","S-1-5-32-544"\n"S-1-16-8192"'), false);
+  assert.equal(tokenIsElevated('"S-1-16-8448"'), false);
+  assert.equal(tokenIsElevated('"S-1-16-12288"'), true);
+  assert.equal(tokenIsElevated('"S-1-16-16384"'), true);
+  assert.throws(() => tokenIsElevated(""), /уровень/);
+});
 
 test("packaged UAC preserves tray startup but never forwards arbitrary flags", () => {
   const argv = ["PrimeBypass.exe", "--minimized", "--pb-autostart", "--pb-installer", "--uninstall", "--pb-resume-bypass"];
