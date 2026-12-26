@@ -7,7 +7,7 @@
   --text: #f1efe9;
   --dim: #b9b6af;
   --mute: #8d8a84;
-  --faint: #5f5d59;
+  --faint: #85827c;
   --accent: #ff6a35;
   --accent-2: #ff9a5c;
   --accent-ink: #17110d;
@@ -47,7 +47,8 @@ button {
 
 .frame {
   display: grid;
-  grid-template-columns: 284px minmax(0, 1fr);
+  grid-template-columns: 262px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   height: 100%;
   border: 1px solid var(--line);
 }
@@ -247,7 +248,9 @@ button {
   display: flex;
   flex: 1;
   flex-direction: column;
-  padding: 18px 46px 40px;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 18px 34px 32px;
 }
 
 .screen.is-entering > * {
@@ -296,7 +299,7 @@ button {
 
 h1 {
   margin: 16px 0 0;
-  font-size: 38px;
+  font-size: 34px;
   font-weight: 800;
   line-height: 1.02;
   letter-spacing: -0.045em;
@@ -308,7 +311,7 @@ h1 em {
 }
 
 .lead {
-  max-width: 44ch;
+  max-width: 100%;
   margin: 14px 0 0;
   color: var(--dim);
   font-size: 14px;
@@ -369,9 +372,12 @@ h1 em {
 .option {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
-  height: 40px;
-  padding: 0 14px 0 10px;
+  flex: 1 1 210px;
+  justify-content: flex-start;
+  gap: 8px;
+  min-height: 44px;
+  padding: 4px 10px;
+  text-align: left;
   border: 1px solid var(--line);
   border-radius: 12px;
   background: rgba(255, 255, 255, 0.02);
@@ -636,6 +642,7 @@ h1 em {
   color: #ffb0b0;
   font-size: 13.5px;
   line-height: 1.55;
+  overflow-wrap: anywhere;
   user-select: text;
 }
 

@@ -13,6 +13,9 @@ function stateCopy(model: BypassModel) {
   if (model.offline) {
     return { word: <>Нет связи</>, note: "Ядро не отвечает. Проверьте, запущен ли primecore-server." };
   }
+  if (!model.status || !model.presets.length) {
+    return { word: <>Подключение…</>, note: "Проверяем ядро и загружаем профили." };
+  }
   if (model.elevating) {
     return {
       word: <>Подтвердите права…</>,
@@ -22,7 +25,7 @@ function stateCopy(model: BypassModel) {
   if (model.busy) {
     return {
       word: <>{model.stopping ? "Выключаю" : model.granting || model.awaitingGrant ? "Подтверждение" : "Запускаю"}…</>,
-      note: "Пара секунд — собираю план запуска.",
+      note: model.stopping ? "Останавливаем движок и проверяем его состояние." : "Готовим профили для запуска.",
     };
   }
   if (model.autoRunning) {
@@ -40,7 +43,7 @@ function stateCopy(model: BypassModel) {
       ),
       note:
         model.effectiveMode === "auto"
-          ? `Умный авто-режим: защищено ${model.autoBlockedCount} сервисов, остальные идут напрямую без задержек${model.excludeGames ? " (игры не затрагиваются)" : ""}.`
+          ? `Автоподбор профилей для сервисов: ${model.autoBlockedCount}. Остальные подключения идут напрямую.`
           : `Работает: ${targetSummary(model)}.`,
     };
   }
@@ -48,7 +51,7 @@ function stateCopy(model: BypassModel) {
     word: <>Обход выключен</>,
     note:
       model.effectiveMode === "auto"
-        ? `Умный режим: автоматически проверяет доступность сайтов, выставляет лучший профиль из Топ-5 для заблокированных и пропускает работающие напрямую${model.excludeGames ? " (игры не затрагиваются)" : ""}.`
+        ? "Проверим доступность сайтов и подберём профили для тех, которые не открываются напрямую."
         : `Нажмите кнопку — обход включится выборочно для отмеченных сервисов: ${targetSummary(model)}.`,
   };
 }
@@ -63,7 +66,7 @@ export function BypassHero({ model }: { model: BypassModel }) {
       <PowerButton
         on={model.running}
         busy={model.busy}
-        disabled={model.offline}
+        disabled={!model.status || !model.presets.length || model.offline || model.autoRunning}
         label={model.busy ? "подождите" : model.running ? "выключить" : "включить"}
         onClick={() => void (model.running ? model.stop() : model.start())}
       />
@@ -86,12 +89,12 @@ export function BypassHero({ model }: { model: BypassModel }) {
               label: "Сервисы",
               value:
                 model.effectiveMode === "auto"
-                  ? `${model.autoBlockedCount} под защитой`
+                  ? `${model.autoBlockedCount} выбрано`
                   : `${model.enabledTargets.length} выбрано`,
             },
             {
               label: "Движок",
-              value: model.running ? `PID ${model.status?.pid ?? "—"}` : "выключен",
+              value: !model.status ? "—" : model.running ? `PID ${model.status.pid ?? "—"}` : "выключен",
               tone: model.running ? "tone-ok" : "tone-mute",
             },
             { label: "Права", value: rightsLabel, tone: rightsTone },

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { filesBridge } from "../../electronBridge";
 import { fetchTgProxy, fetchTgWorker, startTgProxy, stopTgProxy, TgProxyStatus, TgWorkerData } from "../../api";
 
 export const DEFAULT_HOST = "127.0.0.1";
@@ -9,6 +10,17 @@ export function bytesLabel(value: number): string {
   if (value >= 1024 * 1024) return `${(value / (1024 * 1024)).toFixed(1)} МБ`;
   if (value >= 1024) return `${(value / 1024).toFixed(1)} КБ`;
   return `${value} Б`;
+}
+
+export async function openProxyLink(link: string) {
+  if (!link?.startsWith("tg://proxy?")) throw new Error("Ядро не вернуло ссылку MTProto.");
+  const files = filesBridge();
+  if (files) {
+    const result = await files.open(link);
+    if (!result.ok) throw new Error(result.error || "Проверьте установку Telegram.");
+  } else {
+    window.location.assign(link);
+  }
 }
 
 export function useTgProxy() {
@@ -30,9 +42,18 @@ export function useTgProxy() {
       if (id !== revision.current) return null;
       setPollError("");
       setStatus(data);
+      if (data.running) {
+        setHost(data.host);
+        setPort(String(data.port));
+        setDomain(data.domain || "");
+      }
       return data;
     } catch (e) {
-      if (id === revision.current) setPollError(String(e instanceof Error ? e.message : e));
+      if (id === revision.current) {
+        setStatus(null);
+        setNotice("");
+        setPollError(e instanceof TypeError ? "Нет связи с ядром. Повторяю запрос…" : `Не удалось получить состояние прокси: ${(e as Error).message}`);
+      }
       return null;
     }
   }, []);
@@ -49,7 +70,7 @@ export function useTgProxy() {
       initialized = true;
       if (data.host) setHost(data.host);
       if (data.port) setPort(String(data.port));
-      if (data.front && data.front.includes(".")) setDomain(data.front);
+      setDomain(data.domain || "");
     };
     void tick();
     return () => {
@@ -60,21 +81,28 @@ export function useTgProxy() {
   }, [load]);
 
   const running = status?.running ?? false;
-  const link = status?.link ?? "";
+  const link = running ? status!.link : "";
+  const address = running ? `${status!.host}:${status!.port}` : `${host.trim() || DEFAULT_HOST}:${port || "—"}`;
 
-  async function connect() {
+  async function connect(open = false) {
+    setNotice("");
     const value = Number(port);
-    if (!/^\d+$/.test(port.trim()) || !Number.isInteger(value) || value <= 0 || value > 65535) {
+    if (!running && (!/^\d+$/.test(port.trim()) || !Number.isInteger(value) || value <= 0 || value > 65535)) {
       setError("Порт должен быть числом от 1 до 65535");
       return;
     }
     setBusy(true);
     setError("");
-    setNotice("");
     try {
-      await startTgProxy(host.trim() || DEFAULT_HOST, value, domain.trim());
-      setNotice("Прокси поднят — добавьте ссылку в Telegram.");
-      await load();
+      const proxy = running ? status! : await startTgProxy(host.trim() || DEFAULT_HOST, value, domain.trim());
+      if (!running) await load();
+      if (open) {
+        try {
+          await openProxyLink(proxy.link);
+        } catch (error) {
+          setError(`Не удалось открыть Telegram. Скопируйте ссылку вручную. ${(error as Error).message}`);
+        }
+      }
     } catch (e) {
       setError(String(e instanceof Error ? e.message : e));
     } finally {
@@ -88,7 +116,6 @@ export function useTgProxy() {
     setNotice("");
     try {
       await stopTgProxy();
-      setNotice("Прокси остановлен.");
       await load();
     } catch (e) {
       setError(String(e instanceof Error ? e.message : e));
@@ -100,7 +127,7 @@ export function useTgProxy() {
   async function copy(text: string, what: string) {
     try {
       await navigator.clipboard.writeText(text);
-      setNotice(`${what} скопирован в буфер обмена.`);
+      setNotice(`Скопировано в буфер обмена: ${what.toLowerCase()}.`);
       setError("");
     } catch (e) {
       setError(`Не удалось скопировать: ${String((e as Error).message)}`);
@@ -128,8 +155,10 @@ export function useTgProxy() {
     domain,
     setDomain,
     busy,
-    error: error || pollError,
-    notice,
+    pollError,
+    address,
+    error: pollError || error,
+    notice: error || pollError ? "" : notice,
     worker,
     connect,
     disconnect,

@@ -357,7 +357,7 @@ impl PrivilegedExecutor for WindowsExecutor {
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
         configure_engine_command(&mut cmd, &plan.exe);
-        let child = cmd
+        let mut child = cmd
             .spawn()
             .map_err(|error| {
                 elevation_hint(&plan.exe, &error).unwrap_or_else(|| {
@@ -366,6 +366,20 @@ impl PrivilegedExecutor for WindowsExecutor {
             })?;
         let pid = child.id();
         crate::win_tools::assign_process_to_job(pid);
+        let deadline = Instant::now() + Duration::from_millis(800);
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => return Err(format!(
+                    "{} завершился при запуске ({status}). Проверьте драйвер WinDivert и файлы движка.", plan.exe
+                )),
+                Ok(None) if Instant::now() >= deadline => break,
+                Ok(None) => std::thread::sleep(Duration::from_millis(40)),
+                Err(error) => {
+                    let _ = child.kill();
+                    return Err(format!("Не удалось проверить запуск {}: {error}", plan.exe));
+                }
+            }
+        }
         Ok(DaemonProcess::new(pid, String::new()))
     }
 
@@ -839,15 +853,19 @@ pub fn find_in_path(name: &str, path_variable: &str) -> bool {
 /// {"presets":[{"name":"Universal V5","description":"Основной пресет. …",
 ///              "targets":["Discord","YouTube"]}]}
 /// ```
-pub async fn presets(State(state): State<WsState>) -> Json<Value> {
+pub async fn presets(State(state): State<WsState>) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let dir = presets_dir(&state.inner.resources_dir);
-    let presets = list_presets(&dir)
+    let entries = list_presets(&dir);
+    if entries.is_empty() {
+        return Err(ws_error(StatusCode::INTERNAL_SERVER_ERROR, format!("Нет доступных профилей в {dir}. Проверьте файлы приложения.")));
+    }
+    let presets = entries
         .into_iter()
         .map(|(name, description, targets)| {
             json!({ "name": name, "description": description, "targets": targets })
         })
         .collect::<Vec<_>>();
-    Json(json!({ "presets": presets }))
+    Ok(Json(json!({ "presets": presets })))
 }
 
 #[derive(Deserialize)]
@@ -1408,7 +1426,7 @@ fn stop_sync(state: &WsState) -> Result<Value, (StatusCode, Json<Value>)> {
         .controller
         .lock()
         .expect("контроллер не отравлен");
-    if let Some(running) = controller.take() {
+    if let Some(running) = controller.as_ref() {
         if let Some(pid) = running.pid {
             let result = state.inner.executor.kill(pid);
             let label = running.names.join(" + ");
@@ -1424,13 +1442,23 @@ fn stop_sync(state: &WsState) -> Result<Value, (StatusCode, Json<Value>)> {
                 ),
                 Err(error) => format!("остановка с ошибкой: {error}"),
             });
+            if let Err(error) = result {
+                return Err((
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": format!("Не удалось остановить движок: {error}") })),
+                ));
+            }
         }
+        *controller = None;
     }
-    drop(controller);
     if let Err(error) = state.inner.executor.delete_nft_table() {
         log.lock()
             .expect("журнал не отравлен")
             .push(format!("nfqws2: не убрали таблицу {NFT_TABLE}: {error}"));
+        return Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("Не удалось снять сетевые правила: {error}") })),
+        ));
     }
     Ok(json!({ "ok": true }))
 }
@@ -1568,6 +1596,12 @@ fn privilege_info(sock: &str, state_dir: &str) -> Value {
 pub async fn privilege_grant(
     State(state): State<WsState>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    if cfg!(windows) {
+        if is_root() {
+            return Ok(Json(json!({ "ok": true, "helper": [] })));
+        }
+        return Err(ws_error(StatusCode::FORBIDDEN, "Перезапустите PrimeBypass от имени администратора.".to_string()));
+    }
     let sock = state.inner.sock_path.clone();
     let state_dir = state.inner.state_dir.clone();
     let granted = tokio::task::spawn_blocking(move || grant_sync(&sock, &state_dir))
@@ -2274,7 +2308,7 @@ pub fn is_root() -> bool {
             .arg("/groups")
             .stdin(std::process::Stdio::null())
             .output()
-            .map(|output| String::from_utf8_lossy(&output.stdout).contains("S-1-16-12288"))
+            .map(|output| output.status.success() && String::from_utf8_lossy(&output.stdout).contains("S-1-16-12288"))
             .unwrap_or(false)
     }
     #[cfg(not(any(unix, windows)))]
@@ -2335,6 +2369,7 @@ mod tests {
         daemon_calls: Mutex<Vec<Vec<String>>>,
         dry_runs: Mutex<Vec<Vec<String>>>,
         killed: Mutex<Vec<u32>>,
+        fail_kill: Mutex<bool>,
         running: Mutex<HashMap<u32, bool>>,
         fail_nft: bool,
         fail_spawn: bool,
@@ -2358,6 +2393,7 @@ mod tests {
                 daemon_calls: Mutex::new(Vec::new()),
                 dry_runs: Mutex::new(Vec::new()),
                 killed: Mutex::new(Vec::new()),
+                fail_kill: Mutex::new(false),
                 running: Mutex::new(HashMap::new()),
                 fail_nft,
                 fail_spawn,
@@ -2416,6 +2452,9 @@ mod tests {
         }
 
         fn kill(&self, pid: u32) -> Result<(), String> {
+            if *self.fail_kill.lock().unwrap() {
+                return Err("нет доступа".to_string());
+            }
             self.killed.lock().unwrap().push(pid);
             self.running.lock().unwrap().insert(pid, false);
             Ok(())
@@ -2597,6 +2636,31 @@ mod tests {
         assert!(answer["error"]
             .as_str()
             .is_some_and(|e| e.contains("нет-такого")));
+    }
+
+    #[tokio::test]
+    async fn failed_stop_preserves_running_process_for_retry() {
+        let executor = FakeExecutor::new();
+        let app = app_with(&executor, &repo_resources());
+        let (status, _) = post_json(
+            crate::router(app.clone()),
+            "/api/ws/start",
+            r#"{"name":"Preset.X1","qnum":300,"hostlist_mode":"none"}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        *executor.fail_kill.lock().unwrap() = true;
+        let (status, answer) = post_json(crate::router(app.clone()), "/api/ws/stop", "").await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(answer["error"].as_str().unwrap().contains("нет доступа"));
+        let (_, answer) = get(crate::router(app.clone()), "/api/ws/status").await;
+        assert_eq!(answer["running"], true);
+        assert_eq!(answer["pid"], 4242);
+        assert_eq!(*executor.delete_calls.lock().unwrap(), 0);
+        *executor.fail_kill.lock().unwrap() = false;
+        let (status, _) = post_json(crate::router(app), "/api/ws/stop", "").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(*executor.killed.lock().unwrap(), vec![4242]);
     }
 
     #[tokio::test]
@@ -2968,8 +3032,8 @@ mod tests {
 
         let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
         let plan = Nfqws2LaunchPlan {
-            exe: format!("{system_root}\\System32\\cmd.exe"),
-            args: vec!["/c".to_string(), "ping -n 30 127.0.0.1 > nul".to_string()],
+            exe: format!("{system_root}\\System32\\ping.exe"),
+            args: vec!["-n".to_string(), "30".to_string(), "127.0.0.1".to_string()],
             env: BTreeMap::new(),
             cwd: system_root,
             pidfile: String::new(),
@@ -2990,6 +3054,21 @@ mod tests {
         assert!(!alive, "процесс должен быть завершён");
         // Повторное убийство уже мёртвого процесса — не ошибка.
         executor.kill(pid).expect("повторное убийство не ошибка");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_executor_rejects_an_immediate_exit() {
+        let root = std::env::var("SystemRoot").unwrap();
+        let plan = Nfqws2LaunchPlan {
+            exe: format!("{root}\\System32\\cmd.exe"),
+            args: ["/D", "/C", "exit", "/B", "23"].into_iter().map(String::from).collect(),
+            env: BTreeMap::new(),
+            cwd: root,
+            pidfile: String::new(),
+        };
+        let failure = WindowsExecutor::new().run_daemon(&plan).err().expect("ранний выход");
+        assert!(failure.contains("23"), "{failure}");
     }
 
     /// Ошибка 740 (`ERROR_ELEVATION_REQUIRED`) объясняется словами, а не сырым

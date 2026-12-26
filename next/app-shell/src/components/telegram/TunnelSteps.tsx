@@ -3,20 +3,13 @@ import { Panel } from "../ui/Panel";
 import type { TgModel } from "./useTgProxy";
 
 export function TunnelSteps({ model }: { model: TgModel }) {
-  const address = `${model.status?.host ?? model.host}:${model.status?.port ?? model.port}`;
   const steps = [
-    <>
-      Telegram подключается к MTProto-прокси на <code>{address}</code> по ссылке с секретом.
-    </>,
-    <>
-      Прокси расшифровывает поток и отправляет его в WebSocket к <code>kws.web.telegram.org</code>.
-    </>,
-    <>Если прямой путь закрыт — через воркер или CF-прокси, в крайнем случае напрямую по TCP.</>,
-    <>Провайдер видит обычный HTTPS — блокировать нечего.</>,
+    <>Нажмите «{model.running ? "Открыть в Telegram" : "Запустить и открыть"}». Прокси использует адрес <code>{model.address}</code>.</>,
+    <>В Telegram подтвердите подключение к прокси. Если окно не открылось, вставьте скопированную ссылку в «Избранное» и нажмите на неё.</>,
+    <>После смены адреса или порта добавьте новую ссылку. Перед остановкой отключите прокси в настройках Telegram.</>,
   ];
-
   return (
-    <Panel title="Как это работает">
+    <Panel title="Как подключить Telegram">
       <ol className="steps">
         {steps.map((step, index) => (
           <li className="step" key={index}>
@@ -25,9 +18,7 @@ export function TunnelSteps({ model }: { model: TgModel }) {
           </li>
         ))}
       </ol>
-      {model.status?.last_front && (
-        <Notice tone="ok">Последний маршрут: {model.status.last_front}</Notice>
-      )}
+      {model.running && model.status?.last_front && <Notice tone="hint">Последний маршрут: {model.status.last_front}</Notice>}
       {model.status?.last_error && <Notice tone="warn">Последняя ошибка: {model.status.last_error}</Notice>}
     </Panel>
   );

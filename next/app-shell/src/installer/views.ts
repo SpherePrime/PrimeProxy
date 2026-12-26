@@ -39,8 +39,8 @@ export function shell(version: string, steps: string[], active: number, body: st
 export function welcomeView(dir: string, desktop: boolean, launch: boolean, installed: boolean): string {
   return `
     <span class="eyebrow">${installed ? "Обновление" : "Установка"}</span>
-    <h1>Свободный интернет.<br/><em>В один клик.</em></h1>
-    <p class="lead">Быстрый обход блокировок, защита от подмены DNS и шифрованные туннели для ваших любимых сервисов.</p>
+    <h1>${installed ? "Обновить" : "Установить"} <em>PrimeBypass</em></h1>
+    <p class="lead">При запуске Windows запросит права администратора для работы драйвера и настройки сети.</p>
     <div class="field">
       <span class="field__label">Папка установки</span>
       <div class="path">
@@ -86,7 +86,7 @@ export function errorView(message: string): string {
   return `
     <span class="eyebrow eyebrow--fail">Ошибка</span>
     <h1>Не получилось</h1>
-    <div class="notice">${escapeHtml(message)}</div>
+    <div role="alert" class="notice">${escapeHtml(message)}</div>
     <div class="actions">
       <button class="btn btn--accent btn--lg" data-action="retry">Попробовать снова</button>
       <button class="btn btn--ghost btn--lg" data-action="close">Закрыть</button>

@@ -89,30 +89,34 @@ export function DnsChooser({ current, onApplied }: DnsChooserProps) {
   const systemServers = useMemo(() => new Set(current?.system.map((entry) => entry.server) ?? []), [current]);
   const activeId = useMemo(() => {
     const match = options.find((option) => option.servers.some((server) => systemServers.has(server)));
-    return match ? match.id : AUTO;
+    return match?.id ?? null;
   }, [options, systemServers]);
 
   const chosen = selected ?? activeId;
   const chosenOption = options.find((option) => option.id === chosen);
-  const changed = chosen !== activeId;
+  const changed = chosen !== null && chosen !== activeId;
 
-  async function apply() {
+  async function apply(reset = chosen === AUTO) {
     setSaving(true);
     setError("");
     setNotice("");
     try {
-      if (chosen === AUTO) await setDns([], current?.interface ?? "", true);
+      if (reset) await setDns([], current?.interface ?? "", true);
       else if (chosenOption) await setDns(chosenOption.servers.slice(0, 2), current?.interface ?? "");
-      setNotice(chosen === AUTO ? "DNS снова выдаётся автоматически." : `DNS переключён на ${chosenOption?.name}.`);
+      setNotice(reset ? "DNS снова выдаётся автоматически." : `DNS переключён на ${chosenOption?.name}.`);
       setSelected(null);
       onApplied();
     } catch (e) {
       if (e instanceof DnsSetError && e.status === 409) {
         const bridge = elevationBridge();
         if (bridge) {
-          const result = await bridge.request({ autostart: false });
-          if (!result.ok) setError(result.error ?? "Права не выданы.");
-          else setNotice("Приложение перезапускается с правами администратора — затем выберите DNS ещё раз.");
+          try {
+            const result = await bridge.request({ autostart: false });
+            if (!result.ok) setError(result.error ?? "Права не выданы.");
+            else setNotice("После перезапуска с правами администратора выберите DNS ещё раз.");
+          } catch (error) {
+            setError(`Не удалось запросить права: ${(error as Error).message}`);
+          }
         } else {
           setError("Для смены DNS нужны права администратора.");
         }
@@ -124,15 +128,15 @@ export function DnsChooser({ current, onApplied }: DnsChooserProps) {
     }
   }
 
-  const activeName = activeId === AUTO ? "автоматически" : options.find((option) => option.id === activeId)?.name;
+  const activeName = activeId ?? [...systemServers].join(", ");
 
   return (
     <Panel
       title="Какой DNS использовать"
       note={
         current?.interface
-          ? `Подключение «${current.interface}» · сейчас: ${activeName ?? "—"}`
-          : "Выберите сервер и нажмите «Применить»."
+          ? `Подключение «${current.interface}» · сейчас: ${activeName || "—"}`
+          : current ? `Текущий DNS: ${activeName || "не определён"}` : undefined
       }
       meta={
         <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
@@ -149,19 +153,7 @@ export function DnsChooser({ current, onApplied }: DnsChooserProps) {
           <button
             type="button"
             className="btn btn--ghost btn--sm"
-            onClick={async () => {
-              setSaving(true);
-              try {
-                await setDns([], current?.interface ?? "", true);
-                setNotice("DNS успешно сброшен на автоматический (DHCP от провайдера).");
-                setSelected(AUTO);
-                onApplied();
-              } catch (e) {
-                setError(String((e as Error).message));
-              } finally {
-                setSaving(false);
-              }
-            }}
+            onClick={() => void apply(true)}
             disabled={saving || !current}
             title="Сбросить все настройки DNS на системные (DHCP)"
           >
@@ -191,6 +183,7 @@ export function DnsChooser({ current, onApplied }: DnsChooserProps) {
             role="radio"
             aria-checked={chosen === AUTO}
             className={`dns-option ${chosen === AUTO ? "is-selected" : ""}`}
+            disabled={saving}
             onClick={() => setSelected(AUTO)}
           >
             <span className="dns-option__icon" aria-hidden="true">
@@ -200,7 +193,6 @@ export function DnsChooser({ current, onApplied }: DnsChooserProps) {
               <span className="dns-option__name">Автоматически</span>
               <span className="dns-option__desc">DNS от роутера или провайдера</span>
             </span>
-            {activeId === AUTO && <span className="chip chip--accent">сейчас</span>}
           </button>
           {options.map((option) => (
             <button
@@ -209,13 +201,14 @@ export function DnsChooser({ current, onApplied }: DnsChooserProps) {
               key={option.id}
               aria-checked={chosen === option.id}
               className={`dns-option ${chosen === option.id ? "is-selected" : ""}`}
+              disabled={saving}
               onClick={() => setSelected(option.id)}
-              title={option.servers.join(", ")}
+              title={`${option.desc} · ${option.servers.join(", ")}`}
             >
               <ServiceBadge name={option.name} size={34} />
               <span className="dns-option__text">
                 <span className="dns-option__name">{option.name}</span>
-                <span className="dns-option__desc">{option.desc || option.servers[0]}</span>
+                <span className="dns-option__desc">{option.servers.slice(0, 2).join(" · ")}</span>
               </span>
               <span className="dns-option__chips">
                 {latencies[option.id] !== undefined && (

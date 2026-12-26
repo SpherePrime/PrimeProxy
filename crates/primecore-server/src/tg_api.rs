@@ -14,6 +14,7 @@ pub const DEFAULT_PORT: u16 = 1443;
 #[derive(Clone)]
 pub struct TgState {
     state_dir: String,
+    access: std::sync::Arc<tokio::sync::Mutex<()>>,
     tunnel: std::sync::Arc<crate::tg_mtproto::Tunnel>,
 }
 
@@ -33,6 +34,7 @@ impl TgState {
     pub fn new(state_dir: String) -> Self {
         Self {
             state_dir,
+            access: Default::default(),
             tunnel: std::sync::Arc::new(crate::tg_mtproto::Tunnel::new()),
         }
     }
@@ -66,10 +68,13 @@ pub fn config_path(state_dir: &str) -> String {
     format!("{state_dir}/{CONFIG_FILE_NAME}")
 }
 
-#[must_use]
-pub fn load_config(path: &str) -> Option<TgProxyConfig> {
-    let text = std::fs::read_to_string(path).ok()?;
-    serde_json::from_str(&text).ok()
+pub fn load_config(path: &str) -> Result<Option<TgProxyConfig>, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => serde_json::from_str(&text).map(Some)
+            .map_err(|error| format!("Некорректные настройки Telegram в {path}: {error}")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("Не удалось прочитать {path}: {error}")),
+    }
 }
 
 pub fn save_config(path: &str, config: &TgProxyConfig) -> Result<(), String> {
@@ -102,11 +107,12 @@ fn write_private(path: &str, text: &str) -> std::io::Result<()> {
     }
 }
 
-fn ensure_config(state_dir: &str) -> (TgProxyConfig, bool) {
+fn ensure_config(state_dir: &str) -> Result<(TgProxyConfig, bool), (StatusCode, Json<Value>)> {
     let path = config_path(state_dir);
-    let loaded = load_config(&path);
+    let failure = |error| ws_error(StatusCode::INTERNAL_SERVER_ERROR, error);
+    let loaded = load_config(&path).map_err(failure)?;
     let existed = loaded.is_some();
-    let config = loaded
+    let config = loaded.clone()
         .map(TgProxyConfig::normalized)
         .unwrap_or_else(|| TgProxyConfig {
             host: DEFAULT_HOST.to_string(),
@@ -115,12 +121,15 @@ fn ensure_config(state_dir: &str) -> (TgProxyConfig, bool) {
             domain: String::new(),
             saved_at: now_epoch_s(),
         });
-    let _ = save_config(&path, &config);
-    (config, existed)
+    if loaded.as_ref() != Some(&config) {
+        save_config(&path, &config).map_err(failure)?;
+    }
+    Ok((config, existed))
 }
 
-pub async fn proxy(State(state): State<TgState>) -> Json<Value> {
-    let (config, existed) = ensure_config(&state.state_dir);
+pub async fn proxy(State(state): State<TgState>) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let _guard = state.access.lock().await;
+    let (config, existed) = ensure_config(&state.state_dir)?;
     let running = state.tunnel.running().await;
     let stats = state.tunnel.stats();
     let (host, port) = match &running {
@@ -128,8 +137,9 @@ pub async fn proxy(State(state): State<TgState>) -> Json<Value> {
         None => (config.host.clone(), config.port),
     };
     let order = std::sync::atomic::Ordering::Relaxed;
-    Json(json!({
+    Ok(Json(json!({
         "configured": existed,
+        "domain": config.domain,
         "host": host,
         "port": port,
         "running": running.is_some(),
@@ -143,7 +153,7 @@ pub async fn proxy(State(state): State<TgState>) -> Json<Value> {
         "last_error": stats.last_error.lock().await.clone(),
         "link": proxy_link(&host, port, &config.secret),
         "saved_at": config.saved_at,
-    }))
+    })))
 }
 
 #[derive(Deserialize)]
@@ -174,7 +184,8 @@ pub async fn proxy_start(
             "домен воркера выглядит неверно".to_string(),
         ));
     }
-    let (config, _) = ensure_config(&state.state_dir);
+    let _guard = state.access.lock().await;
+    let (config, _) = ensure_config(&state.state_dir)?;
     let port = if request.port == 0 { config.port } else { request.port };
     let port = if port == 0 { DEFAULT_PORT } else { port };
     let worker = (!domain.is_empty()).then(|| domain.clone());
@@ -199,8 +210,10 @@ pub async fn proxy_start(
         domain,
         saved_at: now_epoch_s(),
     };
-    save_config(&config_path(&state.state_dir), &saved)
-        .map_err(|error| ws_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if let Err(error) = save_config(&config_path(&state.state_dir), &saved) {
+        state.tunnel.stop().await;
+        return Err(ws_error(StatusCode::INTERNAL_SERVER_ERROR, error));
+    }
 
     Ok(Json(json!({
         "ok": true,
@@ -213,6 +226,7 @@ pub async fn proxy_start(
 }
 
 pub async fn proxy_stop(State(state): State<TgState>) -> Json<Value> {
+    let _guard = state.access.lock().await;
     let stopped = state.tunnel.stop().await;
     Json(json!({ "ok": true, "running": false, "stopped": stopped }))
 }
@@ -302,7 +316,7 @@ mod tests {
     fn config_roundtrip_through_file() {
         let dir = tmpdir("roundtrip");
         let path = config_path(&dir);
-        assert!(load_config(&path).is_none());
+        assert!(load_config(&path).unwrap().is_none());
         let config = TgProxyConfig {
             host: "127.0.0.1".to_string(),
             port: 1443,
@@ -311,7 +325,7 @@ mod tests {
             saved_at: 1739990000,
         };
         save_config(&path, &config).expect("конфиг сохранён");
-        assert_eq!(load_config(&path).expect("конфиг прочитан"), config);
+        assert_eq!(load_config(&path).unwrap().expect("конфиг прочитан"), config);
     }
 
     #[test]
@@ -332,6 +346,16 @@ mod tests {
         assert!(!is_valid_domain(".example.com"));
         assert!(!is_valid_domain("example..com"));
         assert!(!is_valid_domain("пример.рф"));
+    }
+
+    #[tokio::test]
+    async fn status_does_not_replace_a_broken_config_or_regenerate_its_secret() {
+        let dir = tmpdir("broken");
+        let path = config_path(&dir);
+        std::fs::write(&path, "{").unwrap();
+        let (status, _) = get(router(&dir), "/api/tg/proxy").await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "{");
     }
 
     #[tokio::test]

@@ -13,11 +13,17 @@ export function EngineLog({ model }: { model: BypassModel }) {
     if (el && stickRef.current) el.scrollTop = el.scrollHeight;
   }, [model.logLines]);
 
-  const handleCopy = () => {
+  const [copyError, setCopyError] = useState("");
+  const handleCopy = async () => {
     if (model.logLines.length === 0) return;
-    navigator.clipboard.writeText(model.logLines.join("\n"));
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    setCopyError("");
+    try {
+      await navigator.clipboard.writeText(model.logLines.join("\n"));
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch (error) {
+      setCopyError(`Не удалось скопировать журнал: ${(error as Error).message}`);
+    }
   };
 
   const handleDownload = () => {
@@ -37,7 +43,7 @@ export function EngineLog({ model }: { model: BypassModel }) {
 
   return (
     <Panel
-      title="Журнал движка"
+      title="Журнал"
       meta={
         <>
           <span className="chip">{model.logLines.length} строк</span>
@@ -64,6 +70,7 @@ export function EngineLog({ model }: { model: BypassModel }) {
           <button
             type="button"
             className="btn btn--ghost btn--icon"
+            disabled={!model.logLines.length}
             onClick={model.clearLog}
             aria-label="Очистить вид журнала"
             title="Очистить вид"
@@ -73,6 +80,7 @@ export function EngineLog({ model }: { model: BypassModel }) {
         </>
       }
     >
+      {copyError && <p role="alert" className="tone-fail">{copyError}</p>}
       <div className="term">
         <div className="term__bar">
           <span className="term__lights" aria-hidden="true">

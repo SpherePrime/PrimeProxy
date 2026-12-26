@@ -64,11 +64,10 @@
   gap: 14px;
   min-width: 0;
   max-width: 100%;
-  padding: 18px 20px;
-  border: 1px solid var(--line-accent);
+  padding: 16px;
+  border: 1px solid var(--line);
   border-radius: var(--r-lg);
-  background: linear-gradient(135deg, rgba(255, 106, 53, 0.12), rgba(255, 106, 53, 0.02) 70%);
-  margin-bottom: 20px;
+  background: rgba(0, 0, 0, 0.16);
 }
 
 .auto-smart__main {

@@ -48,14 +48,14 @@ export function ChangesPanel({ model }: { model: HostsModel }) {
       {file?.error && <Notice tone="warn">{file.error}</Notice>}
 
       <div className="stats changes__stats">
-        <Stat value={model.unlockedCount} label="настроено" tone={model.unlockedCount ? "accent" : undefined} />
-        <Stat value={`+${model.added.length}`} label="добавится" tone={model.added.length ? "ok" : undefined} />
-        <Stat value={`−${model.removed.length}`} label="уберётся" tone={model.removed.length ? "fail" : undefined} />
+        <Stat value={model.loaded ? model.current.size : "—"} label="доменов" />
+        <Stat value={model.added.length} label="добавится" tone={model.added.length ? "ok" : undefined} />
+        <Stat value={model.removed.length} label="уберётся" tone={model.removed.length ? "fail" : undefined} />
       </div>
 
       <p className="changes__summary">
         {!model.loaded
-          ? "Читаю текущее состояние…"
+          ? model.error || file?.error || file?.content === null ? "Файл недоступен. Нажмите «Перечитать», чтобы повторить." : "Читаю текущее состояние…"
           : model.dirty
             ? "Примените изменения, чтобы обновить hosts."
             : "Всё применено, изменений нет."}

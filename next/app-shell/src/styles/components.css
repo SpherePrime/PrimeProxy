@@ -1,3 +1,11 @@
+.startup-errors {
+  display: grid;
+  gap: 8px;
+  max-width: 1320px;
+  margin: 0 auto;
+  padding: 18px clamp(16px, 3vw, 36px) 0;
+}
+
 .page {
   width: 100%;
   max-width: 1320px;
@@ -973,6 +981,12 @@
   user-select: none;
 }
 
+.svc-badge--icon {
+  border-color: color-mix(in srgb, currentColor 22%, transparent);
+  background: color-mix(in srgb, currentColor 10%, #121212);
+  grid-template: 100% / 100%;
+}
+
 .details > summary {
   display: inline-flex;
   align-items: center;
@@ -1076,7 +1090,13 @@
 }
 
 .hero__meta {
-  margin-top: 20px;
+  margin: 20px 0 0;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.hero__meta dd {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .hero__side {

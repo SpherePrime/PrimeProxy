@@ -11,6 +11,7 @@ const path = require("path");
 const fs = require("fs");
 const { writeSettings, commitSettings } = require("./settings.cjs");
 const { installerMode, openInstallerWindow } = require("./installer.cjs");
+const { elevationArgs, checkHealth, waitForCore } = require("./startup.cjs");
 const { createWarpController } = require("./warp.cjs");
 const net = require("net");
 const { pathToFileURL } = require("node:url");
@@ -91,11 +92,8 @@ const repoRoot = app.isPackaged
 
 // Бинарник sidecar: рядом в target/release или из переменной окружения.
 function sidecarPath() {
+  if (app.isPackaged) return path.join(process.resourcesPath, process.platform === "win32" ? "primecore-server.exe" : "primecore-server");
   if (process.env.PRIMECORE_BIN) return process.env.PRIMECORE_BIN;
-  if (app.isPackaged) {
-    const bundled = path.join(process.resourcesPath, process.platform === "win32" ? "primecore-server.exe" : "primecore-server");
-    if (fs.existsSync(bundled)) return bundled;
-  }
   // Windows: у собранного бинарника расширение .exe, поэтому проверяем оба
   // имени — иначе оболочка падала на «голое» имя и не находила ядро.
   const names = process.platform === "win32"
@@ -105,16 +103,12 @@ function sidecarPath() {
     const candidate = path.join(repoRoot, "target", "release", name);
     if (fs.existsSync(candidate)) return candidate;
   }
-  return "primecore-server";
+  return path.join(repoRoot, "target", "release", names[0]);
 }
 
 // ─────────────────────────── Права администратора (Windows) ─────────────
-// Движку обхода (winws2) в манифесте нужен уровень High: без него Windows
-// отказывает в запуске с ошибкой 740, потому что движок ставит драйвер
-// WinDivert. Приложение стартует без прав, а UAC показывается в момент
-// включения обхода: оболочка перезапускается повышенной с флагом
-// --pb-resume-bypass, и интерфейс сразу запускает движок. Отказ от запроса
-// ничего не ломает — проверка, DNS и Telegram работают и без прав.
+// Установленная оболочка запрашивает UAC до запуска ядра. При отказе
+// доступны непривилегированные функции, повторный запрос — по кнопке.
 
 const HIGH_INTEGRITY_SID = "S-1-16-12288";
 const WINDOWS_DIR = process.env.SystemRoot || "C:\\Windows";
@@ -140,24 +134,15 @@ function isElevated() {
   }
 }
 
-// Перезапуск себя через UAC. `true` — повышенная копия запущена и текущей
-// нужно выйти; `false` — пользователь отказался или запрос недоступен.
-//
-// Аргументы едут строкой в переменной окружения: PowerShell передаёт её
-// содержимое без изменений, поэтому пути с пробелами и кавычками доезжают
-// так же, как были.
 const AUTOSTART_FLAG = "--pb-autostart";
 const RESUME_BYPASS = "--pb-resume-bypass";
 
 function relaunchElevated(extraArgs = []) {
-  try {
-    app.releaseSingleInstanceLock();
-  } catch (_) {}
-  const base = process.argv.slice(1).filter((value) => value !== AUTOSTART_FLAG && value !== RESUME_BYPASS);
-  const args = [...base, ...extraArgs].map((value) => `"${value}"`).join(" ");
+  app.releaseSingleInstanceLock();
+  const args = elevationArgs(process.argv, app.isPackaged, extraArgs).map((value) => `"${value}"`).join(" ");
   const script = [
     "$ErrorActionPreference = 'Stop'",
-    `$start = @{ FilePath = '${process.execPath.replace(/'/g, "''")}'; WorkingDirectory = '${process.cwd().replace(/'/g, "''")}'; Verb = 'RunAs' }`,
+    `$start = @{ FilePath = '${process.execPath.replace(/'/g, "''")}'; WorkingDirectory = '${(app.isPackaged ? path.dirname(process.execPath) : process.cwd()).replace(/'/g, "''")}'; Verb = 'RunAs' }`,
     args ? `$start.ArgumentList = '${args.replace(/'/g, "''")}'` : "",
     "Start-Process @start",
   ]
@@ -169,19 +154,20 @@ function relaunchElevated(extraArgs = []) {
       windowsHide: true,
     });
   } catch (error) {
-    app.requestSingleInstanceLock();
+    if (!app.requestSingleInstanceLock()) app.exit(0);
     console.error(`повышение прав не выполнено: ${error.message}`);
     return false;
   }
   // Новая копия ждёт освобождения порта. При отмене UAC ядро остаётся живым.
+  app.isQuitting = true;
   if (sidecar) sidecar.kill();
   return true;
 }
 
 let sidecar = null;
 
-function startSidecar() {
-  sidecar = spawn(sidecarPath(), [], {
+function startSidecar(binary) {
+  sidecar = spawn(binary, [], {
     cwd: repoRoot,
     env: { ...process.env, PRIMECORE_PORT: String(PORT) },
     stdio: ["ignore", "inherit", "inherit"],
@@ -189,25 +175,26 @@ function startSidecar() {
     // чёрное окно рядом с интерфейсом.
     windowsHide: true,
   });
-  sidecar.on("exit", (code) => console.log(`primecore-server завершён (код ${code})`));
+  sidecar.once("exit", (code, signal) => {
+    if (appSessionStarted && !app.isQuitting) {
+      dialog.showErrorBox("Потеряна связь с ядром", `primecore-server завершился (код ${code ?? signal}). Выйдите из PrimeBypass через трей и запустите приложение снова.`);
+    }
+  });
   sidecar.on("error", (error) => console.error(`primecore-server не запущен: ${error.message}`));
 }
 
 // Уже поднятое ядро на нашем порту: `true`/`false` — отвечает и сообщает про
-// права, `null` — порт свободен (или отвечает не наше ядро).
+// права, `null` — нет ответа. Несовместимый сервис на порту — ошибка.
 //
 // Проверка нужна перед запуском своего ядра. Второй процесс порт не займёт и
 // молча завершится, а интерфейс станет работать со старым ядром — если у
 // того нет прав, запуск обхода упадёт с 740 и без объяснения.
 async function runningCoreIsElevated() {
-  try {
-    const response = await fetch(`${BASE}/api/ws/privilege`, { signal: AbortSignal.timeout(1500) });
-    if (!response.ok) return null;
-    const data = await response.json();
-    return data.granted === true;
-  } catch (_) {
-    return null;
-  }
+  if (!(await checkHealth(BASE))) return null;
+  const response = await fetch(`${BASE}/api/ws/privilege`, { signal: AbortSignal.timeout(1500), redirect: "error" });
+  const data = response.ok ? await response.json() : null;
+  if (typeof data?.granted !== "boolean") throw new Error(`Не удалось проверить права ядра на порту ${PORT}. Обновите или закройте запущенное ядро.`);
+  return data.granted;
 }
 
 async function waitCoreRelease() {
@@ -245,8 +232,10 @@ function launchViaExplorer(url) {
       windowsHide: true,
     });
     child.once("error", reject);
-    child.unref();
-    setImmediate(resolve);
+    child.once("spawn", () => {
+      child.unref();
+      resolve();
+    });
   });
 }
 
@@ -254,6 +243,9 @@ async function openExternalUri(targetUrl) {
   const url = String(targetUrl || "").trim();
   if (!url) return;
   const isTelegramUri = url.startsWith("tg://");
+  if (isTelegramUri && !app.getApplicationNameForProtocol("tg://")) {
+    throw new Error("Не найдено приложение для ссылок tg://. Установите Telegram Desktop или скопируйте ссылку вручную.");
+  }
   if (process.platform === "win32" && isTelegramUri && isElevated()) {
     try {
       await launchViaExplorer(url);
@@ -297,7 +289,10 @@ ipcMain.handle("files:reveal", (_event, target) => {
 
 ipcMain.handle("app:elevate", async (_event, options = {}) => {
   if (process.platform !== "win32") return { ok: false, error: "повышение через UAC есть только в Windows" };
-  if (isElevated() && (await runningCoreIsElevated()) !== false) return { ok: true, already: true };
+  if (isElevated()) {
+    if (await runningCoreIsElevated()) return { ok: true, already: true };
+    return { ok: false, error: "Ядро не запущено с правами администратора. Закройте его и перезапустите PrimeBypass." };
+  }
   if (!relaunchElevated(options.autostart === false ? [] : [RESUME_BYPASS])) {
     return { ok: false, error: "Запрос прав отклонён — без них действие не выполнить." };
   }
@@ -327,7 +322,8 @@ function loadSettings() {
       };
     }
   } catch (e) {
-    console.error(`ошибка чтения настроек: ${e.message}`);
+    if (app.isReady()) dialog.showErrorBox("Не удалось прочитать настройки", `${e.message}\n${SETTINGS_FILE}`);
+    else console.error(`ошибка чтения настроек: ${e.message}`);
   }
   return {
     autostart: false,
@@ -507,7 +503,7 @@ async function ensureTelegramProxy() {
   const response = await fetch(`${url}/start`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ host: data.host, port: data.port, domain: data.front || "" }),
+    body: JSON.stringify({ host: data.host, port: data.port, domain: data.domain || "" }),
     signal: AbortSignal.timeout(10000),
   });
   const result = await response.json();
@@ -519,24 +515,20 @@ async function updateTrayMenu(win) {
   if (!tray || trayUpdating) return;
   trayUpdating = true;
   try {
-    let bypassRunning = false;
-    let tgRunning = false;
-
-    try {
-      const wsRes = await fetch(`${BASE}/api/ws/status`, { signal: AbortSignal.timeout(800) });
-      if (wsRes.ok) {
-        const data = await wsRes.json();
-        bypassRunning = Boolean(data.running);
+    const running = async (route) => {
+      try {
+        const response = await fetch(`${BASE}${route}`, { signal: AbortSignal.timeout(2000) });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const data = await response.json();
+        return typeof data.running === "boolean" ? data.running : null;
+      } catch (error) {
+        console.warn(`Не удалось проверить ${route}: ${error.message}`);
+        return null;
       }
-    } catch (_) {}
-
-    try {
-      const tgRes = await fetch(`${BASE}/api/tg/proxy`, { signal: AbortSignal.timeout(800) });
-      if (tgRes.ok) {
-        const data = await tgRes.json();
-        tgRunning = Boolean(data.running);
-      }
-    } catch (_) {}
+    };
+    const [bypassRunning, tgRunning, warpRunning] = await Promise.all([
+      running("/api/ws/status"), running("/api/tg/proxy"), running("/api/warp/tunnel/status"),
+    ]);
 
     const menu = Menu.buildFromTemplate([
       {
@@ -549,35 +541,39 @@ async function updateTrayMenu(win) {
       },
       { type: "separator" },
       {
-        label: bypassRunning ? "Обход DPI: Включён" : "Обход DPI: Отключён",
+        label: bypassRunning === null ? "Обход DPI: нет данных" : bypassRunning ? "Обход DPI: включён" : "Обход DPI: выключен",
+        enabled: bypassRunning !== null,
         type: "checkbox",
-        checked: bypassRunning,
+        checked: Boolean(bypassRunning),
         click: async () => {
           try {
             if (bypassRunning) {
-              await fetch(`${BASE}/api/ws/stop`, { method: "POST" });
+              const response = await fetch(`${BASE}/api/ws/stop`, { method: "POST" });
+              if (!response.ok) throw new Error(`HTTP ${response.status}`);
             } else {
               win.webContents.send("app:start-bypass");
             }
           } catch (e) {
-            console.error("Tray bypass error:", e);
+            dialog.showErrorBox("Не удалось переключить обход", e.message);
           }
           setTimeout(() => updateTrayMenu(win), 600);
         },
       },
       {
-        label: tgRunning ? "Telegram прокси: Включён" : "Telegram прокси: Отключён",
+        label: tgRunning === null ? "Прокси Telegram: нет данных" : tgRunning ? "Прокси Telegram: включён" : "Прокси Telegram: выключен",
+        enabled: tgRunning !== null,
         type: "checkbox",
-        checked: tgRunning,
+        checked: Boolean(tgRunning),
         click: async () => {
           try {
             if (tgRunning) {
-              await fetch(`${BASE}/api/tg/proxy/stop`, { method: "POST" });
+              const response = await fetch(`${BASE}/api/tg/proxy/stop`, { method: "POST" });
+              if (!response.ok) throw new Error(`HTTP ${response.status}`);
             } else {
               await ensureTelegramProxy();
             }
           } catch (e) {
-            console.error("Tray tg error:", e);
+            dialog.showErrorBox("Не удалось переключить прокси Telegram", e.message);
           }
           setTimeout(() => updateTrayMenu(win), 600);
         },
@@ -595,17 +591,11 @@ async function updateTrayMenu(win) {
         },
       },
       {
-        label: warpCachedConnected ? "Cloudflare WARP: Включён" : "Cloudflare WARP: Отключён",
+        label: warpRunning === null ? "Cloudflare WARP: нет данных" : warpRunning ? "Cloudflare WARP: включён" : "Cloudflare WARP: выключен",
+        enabled: warpRunning !== null,
         type: "checkbox",
-        checked: warpCachedConnected,
-        click: async () => {
-          try {
-            await warpController.toggle();
-          } catch (e) {
-            console.error("Tray warp error:", e);
-          }
-          setTimeout(() => updateTrayMenu(win), 400);
-        },
+        checked: Boolean(warpRunning),
+        click: () => win.webContents.send("app:toggle-warp"),
       },
       { type: "separator" },
       {
@@ -622,6 +612,14 @@ async function updateTrayMenu(win) {
     trayUpdating = false;
   }
 }
+
+ipcMain.on("app:refresh-tray", () => {
+  if (mainWindow && !mainWindow.isDestroyed()) void updateTrayMenu(mainWindow);
+});
+
+ipcMain.on("app:show-failure", () => {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.show();
+});
 
 function createTray(win) {
   if (tray) return;
@@ -666,38 +664,16 @@ function createTray(win) {
       win.focus();
     });
 
-    tray.on("right-click", () => {
-      warpController.getStatus({ skipTrace: true }).then((s) => {
-        warpCachedConnected = Boolean(s.connected);
-        if (s.mode) warpCachedMode = s.mode;
-        updateTrayMenu(win);
-      }).catch(() => {
-        updateTrayMenu(win);
-      });
-    });
+    tray.on("right-click", () => updateTrayMenu(win));
   } catch (err) {
     console.error(`не удалось инициализировать трей: ${err.message}`);
   }
 }
 
-// Ждём /health: интерфейс стартует только с живым ядром.
-async function waitHealth() {
-  for (let attempt = 0; attempt < 120; attempt += 1) {
-    try {
-      const response = await fetch(`${BASE}/health`, { signal: AbortSignal.timeout(150) });
-      if (response.ok) return true;
-    } catch (_) {
-      // сервер ещё не поднялся — пробуем снова
-    }
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
-  return false;
-}
-
 async function createWindow() {
   const settings = loadSettings();
   const isMinimizedArg = process.argv.includes("--minimized") || process.argv.includes("-m");
-  const shouldStartMinimized = isMinimizedArg || (process.argv.includes(AUTOSTART_FLAG) && settings.startMinimized);
+  const shouldStartMinimized = !restrictedStartup && (isMinimizedArg || (process.argv.includes(AUTOSTART_FLAG) && settings.startMinimized));
 
   const appIconPath = path.join(__dirname, "..", "build", "icon.ico");
   const window = new BrowserWindow({
@@ -716,7 +692,7 @@ async function createWindow() {
     backgroundColor: "#050609",
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),
-      additionalArguments: [`--primecore-api-base=${BASE}`],
+      additionalArguments: [`--primecore-api-base=${BASE}`, ...(restrictedStartup ? ["--pb-restricted"] : [])],
     },
   });
 
@@ -781,20 +757,36 @@ async function createWindow() {
     return { action: "deny" };
   });
 
-  // В dev грузим только локальный Vite, в сборке — файлы через отдельный origin.
-  if (devUrl) {
-    window.loadURL(devUrl.href);
-  } else {
-    window.loadURL("primeproxy://app/index.html");
-  }
+  window.webContents.on("render-process-gone", (_event, details) => {
+    if (details.reason !== "clean-exit") startupFailed(new Error(`Интерфейс завершил работу: ${details.reason}.`));
+  });
+  await window.loadURL(devUrl?.href ?? "primeproxy://app/index.html");
+}
 
+let restrictedStartup = false;
+function startupFailed(error) {
+  if (app.isQuitting) return;
+  app.isQuitting = true;
+  dialog.showErrorBox(setupMode ? "Ошибка установщика PrimeBypass" : "Ошибка запуска PrimeBypass", error.message);
+  if (!appSessionStarted && sidecar?.pid) sidecar.kill();
+  app.quit();
 }
 
 app.whenReady().then(async () => {
-  const setupMode = installerMode();
   if (setupMode) {
-    openInstallerWindow(setupMode);
+    await openInstallerWindow(setupMode, trustedDevUrl(process.env.VITE_URL));
     return;
+  }
+  if (!app.hasSingleInstanceLock()) return;
+  if (!Number.isInteger(PORT) || PORT < 1 || PORT > 65535) throw new Error("PRIMECORE_PORT должен быть числом от 1 до 65535.");
+  const elevated = isElevated();
+  if (app.isPackaged && !elevated) {
+    if (!process.argv.includes("--pb-elevated") && relaunchElevated()) {
+      app.exit(0);
+      return;
+    }
+    restrictedStartup = true;
+    autostartPending = false;
   }
 
   const distPath = path.resolve(__dirname, "..", "dist");
@@ -811,14 +803,13 @@ app.whenReady().then(async () => {
     return electronNet.fetch(pathToFileURL(filePath).href);
   });
 
-  const elevated = isElevated();
-  const coreElevated = elevated ? await waitCoreRelease() : await runningCoreIsElevated();
-  if (coreElevated === false && elevated) {
+  const coreElevated = elevated && process.platform === "win32" ? await waitCoreRelease() : await runningCoreIsElevated();
+  if (coreElevated === false && elevated && process.platform === "win32") {
     // Повышенному приложению досталось ядро без прав — движок обхода в нём
     // не запустится. Говорим об этом прямо, вместо непонятной ошибки 740.
     dialog.showErrorBox(
       "Ядро уже запущено без прав администратора",
-      "Порт 7290 занят другим ядром PrimeProxy. Закройте все окна PrimeBypass, "
+      `Порт ${PORT} занят другим ядром PrimeBypass. Закройте все окна PrimeBypass, `
         + "завершите оставшийся процесс primecore-server в диспетчере задач и "
         + "запустите приложение снова — тогда ядро поднимется с нужными правами.",
     );
@@ -827,33 +818,20 @@ app.whenReady().then(async () => {
   }
 
   // Чужое живое ядро переиспользуем: свой процесс порт всё равно не займёт.
-  if (coreElevated === null) startSidecar();
-  else console.log("ядро уже запущено — используем существующее");
-
-  appSessionStarted = true;
-  if (!(await waitHealth())) console.warn("primecore-server не ответил на /health вовремя");
-  if (app.isQuitting) return;
-  createWindow();
-
-  // Автозапуск сервисов согласно настройкам пользователя
-  const settings = loadSettings();
-  if (settings.autoWarp && warpController.findWarpCli()) {
-    const targetMode = settings.warpMode || "proxy";
-    warpController
-      .setMode(targetMode)
-      .then((res) => {
-        if (res && res.ok) return warpController.connect();
-        return null;
-      })
-      .catch(() => undefined);
-  } else {
-    warpController.getStatus({ skipTrace: true, notify: true }).catch(() => undefined);
+  const binary = sidecarPath();
+  if (coreElevated === null) startSidecar(binary);
+  await waitForCore(BASE, sidecar, binary);
+  if (app.isQuitting) {
+    if (sidecar?.pid) sidecar.kill();
+    return;
   }
+  appSessionStarted = true;
+  await createWindow();
 
   app.on("activate", () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+    if (BrowserWindow.getAllWindows().length === 0) createWindow().catch(startupFailed);
   });
-});
+}).catch(startupFailed);
 
 async function stopEngine() {
   await Promise.all(
@@ -876,7 +854,7 @@ let appSessionStarted = false;
 
 app.on("before-quit", (event) => {
   app.isQuitting = true;
-  if (quitting || !appSessionStarted) return;
+  if (quitting || !appSessionStarted || !sidecar || sidecar.exitCode !== null) return;
   event.preventDefault();
   quitting = true;
   stopEngine().finally(() => {

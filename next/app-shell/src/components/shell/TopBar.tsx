@@ -24,7 +24,7 @@ export function TopBar({ current, engine, onNavigate, onOpenSettings }: TopBarPr
       </div>
       <NavTabs current={current} onNavigate={onNavigate} />
       <div className="topbar__end">
-        <EngineIndicator engine={engine} onOpen={() => onNavigate("bypass")} />
+        <EngineIndicator engine={engine} onOpen={() => onNavigate(engine.status?.running ? "bypass" : engine.tgRunning ? "telegram" : engine.warpRunning ? "cloudflare" : "bypass")} />
         <button
           type="button"
           className="topbar__icon-btn"

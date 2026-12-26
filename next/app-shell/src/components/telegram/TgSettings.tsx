@@ -4,22 +4,19 @@ import { Panel } from "../ui/Panel";
 import { DEFAULT_HOST, TgModel } from "./useTgProxy";
 
 export function TgSettings({ model }: { model: TgModel }) {
-  const locked = model.busy || model.running;
+  const locked = !model.status || model.busy || model.running;
 
   return (
     <Panel
       title={
         <>
-          Порт и фронт
+          Настройки прокси
           <HelpTip label="зачем свой домен">
-            По умолчанию берутся встроенные фронты Cloudflare. Если они перестали
-            отвечать, поднимите свой воркер: скопируйте код и DNS-записи, заведите
-            домен в Cloudflare и впишите его сюда.
+            Для обычного подключения оставьте домен пустым. Если у вас есть свой воркер Cloudflare, укажите его домен без https://.
           </HelpTip>
         </>
       }
-      note={model.running ? "Отключите прокси, чтобы поменять настройки." : "Применятся при следующем подключении."}
-      meta={model.status?.configured ? <span className="chip">конфиг сохранён</span> : undefined}
+      note={model.running ? "Остановите прокси, чтобы изменить настройки." : "Если порт занят, укажите другой от 1 до 65535."}
     >
       <div className="tg-fields">
         <label className="field">

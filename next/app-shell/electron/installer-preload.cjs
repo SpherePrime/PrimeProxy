@@ -5,7 +5,7 @@ contextBridge.exposeInMainWorld("installerAPI", {
   pickDir: (current) => ipcRenderer.invoke("installer:pick-dir", current),
   install: (options) => ipcRenderer.invoke("installer:install", options),
   uninstall: (options) => ipcRenderer.invoke("installer:uninstall", options),
-  launch: (exe) => ipcRenderer.send("installer:launch", exe),
+  launch: () => ipcRenderer.send("installer:launch"),
   close: () => ipcRenderer.send("installer:close"),
   minimize: () => ipcRenderer.send("installer:minimize"),
   openFolder: (dir) => ipcRenderer.send("installer:open-folder", dir),

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { DnsCurrent, fetchDnsCurrent } from "../../api";
+import { Notice } from "../ui/Notice";
 import { PageHead } from "../ui/PageHead";
 import { Segmented } from "../ui/Segmented";
 import { DnsChooser } from "./DnsChooser";
@@ -15,10 +16,15 @@ export function DnsPage() {
   const [tab, setTab] = useState<DnsTab>("choose");
   const [current, setCurrent] = useState<DnsCurrent | null>(null);
 
+  const [loadError, setLoadError] = useState("");
   const load = useCallback(() => {
+    setLoadError("");
     fetchDnsCurrent()
       .then(setCurrent)
-      .catch(() => undefined);
+      .catch((error) => {
+        setCurrent(null);
+        setLoadError(`Не удалось получить системные настройки DNS: ${error.message}`);
+      });
   }, []);
 
   useEffect(() => {
@@ -34,10 +40,10 @@ export function DnsPage() {
         eyebrow="Сеть"
         title={
           <>
-            DNS <em>в один клик</em>
+            Серверы <em>DNS</em>
           </>
         }
-        lead="Выберите DNS-сервер — он сразу встанет на активное подключение."
+        lead="Выберите сервер и нажмите «Применить», чтобы изменить DNS активного подключения."
         actions={
           <Segmented<DnsTab>
             label="Раздел DNS"
@@ -51,7 +57,8 @@ export function DnsPage() {
         }
       />
 
-      {tab === "choose" && <DnsChooser current={current} onApplied={() => window.setTimeout(load, 800)} />}
+      {loadError && <Notice tone="error" actions={<button className="btn btn--outline btn--sm" type="button" onClick={load}>Повторить</button>}>{loadError}</Notice>}
+      {tab === "choose" && <DnsChooser current={current} onApplied={load} />}
       {tab === "check" && (
         <div className="stack">
           <DnsProbe servers={servers} />

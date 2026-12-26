@@ -46,6 +46,10 @@ export function useHosts() {
   const dirty = added.length > 0 || removed.length > 0 || repairs.length > 0;
 
   const unlockedCount = SERVICES.filter((service) => countIn(current, service.domains) === service.domains.length).length;
+  const partialCount = SERVICES.filter((service) => {
+    const count = countIn(current, service.domains);
+    return count > 0 && count < service.domains.length;
+  }).length;
   const selectedCount = SERVICES.filter((service) => countIn(desired, service.domains) > 0).length;
 
   const query = search.trim().toLowerCase();
@@ -141,6 +145,7 @@ export function useHosts() {
     removed,
     dirty,
     unlockedCount,
+    partialCount,
     selectedCount,
     visibleCategories,
     toggleService,

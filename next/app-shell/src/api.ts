@@ -17,7 +17,9 @@ export async function fetchHealth(): Promise<boolean> {
     const response = await fetch(`${BASE}/health`, {
       signal: AbortSignal.timeout(2500),
     });
-    return response.ok;
+    if (!response.ok) return false;
+    const health = await response.json();
+    return health?.service === "primecore-server" && health.status === "ok";
   } catch (_) {
     return false;
   }
@@ -241,9 +243,11 @@ export async function startWs(
 }
 
 export async function stopWs(): Promise<{ ok: boolean }> {
-  const response = await fetch(`${BASE}/api/ws/stop`, { method: "POST" });
+  const response = await fetch(`${BASE}/api/ws/stop`, { method: "POST", signal: AbortSignal.timeout(10000) });
   if (!response.ok) throw await errorFrom(response);
-  return response.json();
+  const data = await response.json();
+  if (!data.ok) throw new Error(data.error || "Ядро не подтвердило остановку движка.");
+  return data;
 }
 
 export async function fetchWsStatus(): Promise<WsStatus> {
@@ -315,7 +319,7 @@ export interface DnsCurrent {
 }
 
 export async function fetchDnsCurrent(): Promise<DnsCurrent> {
-  const response = await fetch(`${BASE}/api/dns/current`);
+  const response = await fetch(`${BASE}/api/dns/current`, { signal: AbortSignal.timeout(10000) });
   if (!response.ok) throw await errorFrom(response);
   return response.json();
 }
@@ -376,7 +380,7 @@ export interface TgProxyStatus {
   host: string;
   port: number;
   running: boolean;
-  /** Свой домен воркера или пометка про встроенные фронты. */
+  domain: string;
   front: string | null;
   started_at: number | null;
   connections: number;
@@ -385,7 +389,7 @@ export interface TgProxyStatus {
   bytes_down: number;
   last_front: string;
   last_error: string;
-  /** Готовая ссылка tg://socks — по ней Telegram подключается в один клик. */
+  /** Ссылка MTProto для Telegram. */
   link: string;
   saved_at: number | null;
 }
@@ -400,20 +404,25 @@ export async function startTgProxy(
   host: string,
   port: number,
   domain: string,
-): Promise<TgProxyStatus & { ok: boolean }> {
+): Promise<Pick<TgProxyStatus, "running" | "host" | "port" | "front" | "link">> {
   const response = await fetch(`${BASE}/api/tg/proxy/start`, {
+    signal: AbortSignal.timeout(10000),
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ host, port, domain }),
   });
   if (!response.ok) throw await errorFrom(response);
-  return response.json();
+  const data = await response.json();
+  if (!data.ok || !data.running) throw new Error(data.error || "Прокси Telegram не запустился.");
+  return data;
 }
 
 export async function stopTgProxy(): Promise<{ ok: boolean; stopped: boolean }> {
-  const response = await fetch(`${BASE}/api/tg/proxy/stop`, { method: "POST" });
+  const response = await fetch(`${BASE}/api/tg/proxy/stop`, { method: "POST", signal: AbortSignal.timeout(10000) });
   if (!response.ok) throw await errorFrom(response);
-  return response.json();
+  const data = await response.json();
+  if (!data.ok || data.running) throw new Error(data.error || "Прокси Telegram не остановился.");
+  return data;
 }
 
 export interface TgWorkerData {
@@ -646,7 +655,7 @@ export interface WarpTunnelStatus {
 }
 
 export async function fetchWarpTunnelStatus(): Promise<WarpTunnelStatus> {
-  return request<WarpTunnelStatus>("/api/warp/tunnel/status");
+  return request<WarpTunnelStatus>("/api/warp/tunnel/status", { signal: AbortSignal.timeout(3000) });
 }
 
 export async function installWarpTunnelCore(): Promise<{
@@ -661,11 +670,13 @@ export async function installWarpTunnelCore(): Promise<{
 export async function startWarpTunnel(opts: {
   mode?: "split" | "full" | "proxy";
   domains?: string[];
+  game_filter?: boolean;
   excluded_processes?: string[];
   proxy_port?: number;
   endpoint?: string;
 }): Promise<WarpTunnelStatus> {
   return request<WarpTunnelStatus>("/api/warp/tunnel/start", {
+    signal: AbortSignal.timeout(35000),
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(opts),
@@ -673,8 +684,11 @@ export async function startWarpTunnel(opts: {
 }
 
 export async function stopWarpTunnel(): Promise<WarpTunnelStatus> {
-  return request<WarpTunnelStatus>("/api/warp/tunnel/stop", {
+  const result = await request<WarpTunnelStatus>("/api/warp/tunnel/stop", {
     method: "POST",
+    signal: AbortSignal.timeout(10000),
   });
+  if (!result.ok || result.running) throw new Error(result.error || "Не удалось остановить WARP.");
+  return result;
 }
 

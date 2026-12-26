@@ -1,77 +1,45 @@
-import { IconCopy, IconExternal } from "../Icons";
+import { IconCopy, IconSend } from "../Icons";
 import { MetaGrid } from "../ui/MetaGrid";
 import { PowerButton } from "../ui/PowerButton";
 import { bytesLabel, TgModel } from "./useTgProxy";
-import { filesBridge } from "../../electronBridge";
 
 export function TelegramHero({ model }: { model: TgModel }) {
-  const status = model.status;
-  const address = `${status?.host ?? model.host}:${status?.port ?? model.port}`;
-
+  const { status, running, busy } = model;
+  const connected = Boolean(running && status?.active && status.last_front && status.bytes_down);
   return (
-    <section className={`hero ${model.running ? "is-on" : ""}`} aria-busy={model.busy}>
+    <section className={`hero tg-hero ${running ? "is-on" : ""}`} aria-busy={busy}>
       <PowerButton
-        on={model.running}
-        busy={model.busy}
-        label={model.busy ? "подождите" : model.running ? "отключить" : "подключить"}
-        onClick={() => void (model.running ? model.disconnect() : model.connect())}
+        on={running}
+        busy={busy}
+        disabled={!status}
+        label={busy ? "подождите" : running ? "остановить" : "запустить"}
+        onClick={() => void (running ? model.disconnect() : model.connect())}
       />
-
       <div className="hero__state">
-        <span className="eyebrow">Прокси Telegram · MTProto</span>
+        <span className="eyebrow">Telegram · MTProto</span>
         <h1 className="hero__word" aria-live="polite">
-          {model.running ? (
-            <>
-              Telegram <em>на связи</em>
-            </>
-          ) : (
-            "Прокси выключен"
-          )}
+          {!status ? model.pollError ? "Нет связи" : "Проверка…" : connected ? <>Есть <em>трафик</em></> : running ? <>Прокси <em>запущен</em></> : "Прокси выключен"}
         </h1>
         <p className="hero__note">
-          {model.running
-            ? "Добавьте ссылку в Telegram — дальше он ходит через этот компьютер. Провайдер видит обычный HTTPS."
-            : "Нажмите кнопку, затем добавьте ссылку в Telegram. Движок обхода для этого не нужен."}
+          {!status ? "Действия станут доступны после получения состояния прокси." : running ? connected ? "Прокси передаёт данные. Оставьте PrimeBypass в трее, пока пользуетесь Telegram." : "Прокси ждёт подключения. Откройте Telegram и подтвердите добавление прокси." : "Запустите прокси отдельно или сразу добавьте его в Telegram. Включать обход DPI не нужно."}
         </p>
-        <MetaGrid
-          className="hero__meta"
-          items={[
-            { label: "Адрес", value: address },
-            { label: "Фронт", value: status?.last_front || status?.front || "авто" },
-            { label: "Соединения", value: `${status?.active ?? 0} / ${status?.connections ?? 0}` },
-            {
-              label: "Трафик",
-              value: `↑ ${bytesLabel(status?.bytes_up ?? 0)} ↓ ${bytesLabel(status?.bytes_down ?? 0)}`,
-            },
-          ]}
-        />
+        <MetaGrid className="hero__meta" items={[
+          { label: "Адрес", value: model.address },
+          { label: "Домен", value: model.domain || "авто" },
+          { label: "Активных", value: status ? String(status.active) : "—" },
+          { label: "Трафик", value: status ? `↑ ${bytesLabel(status.bytes_up)} ↓ ${bytesLabel(status.bytes_down)}` : "—" },
+        ]} />
       </div>
-
       <div className="hero__side">
         <div className="tg-link">
-          <span className="field__label">Ссылка для Telegram</span>
-          <code className="codeline tg-link__code">{model.link}</code>
-          <button
-            type="button"
-            className="btn btn--accent btn--block"
-            onClick={() => void model.copy(model.link, "Ссылка")}
-            disabled={!model.running}
-          >
-            <IconCopy size={16} />
-            Скопировать
+          <span className="field__label">Telegram Desktop</span>
+          <button type="button" className="btn btn--accent btn--block" disabled={busy || !status} onClick={() => void model.connect(true)}>
+            <IconSend size={16} />{running ? "Открыть в Telegram" : "Запустить и открыть"}
           </button>
-          <button
-            type="button"
-            className="btn btn--outline btn--block"
-            onClick={() => {
-              const fb = filesBridge();
-              if (fb) void fb.open(model.link);
-              else window.open(model.link, "_blank");
-            }}
-          >
-            <IconExternal size={16} />
-            Открыть в Telegram
+          <button type="button" className="btn btn--outline btn--block" disabled={busy || !model.link} onClick={() => void model.copy(model.link, "Ссылка")}>
+            <IconCopy size={16} />Скопировать ссылку
           </button>
+          <p className="hint">{running ? "Ссылка содержит секрет прокси. Не передавайте её другим." : "Ссылка станет доступна после запуска прокси."}</p>
         </div>
       </div>
     </section>

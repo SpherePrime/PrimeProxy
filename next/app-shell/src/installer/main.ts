@@ -51,8 +51,11 @@ function body(): string {
 function render(): void {
   if (!state.info) return;
   const steps = state.info.mode === "uninstall" ? UNINSTALL_STEPS : INSTALL_STEPS;
+  const action = document.activeElement?.getAttribute("data-action");
   root.innerHTML = shell(state.info.version, steps, stepIndex(), body());
-  root.querySelector(".screen")?.classList.add("is-entering");
+  const previous = action && root.querySelector<HTMLElement>(`[data-action="${action}"]`);
+  if (previous) previous.focus();
+  else root.querySelector(".screen")?.classList.add("is-entering");
 }
 
 function updateProgress(progress: ProgressState): void {
@@ -80,6 +83,7 @@ async function runInstall(): Promise<void> {
   state.exe = result.exe ?? "";
   state.screen = "done";
   render();
+  if (state.launch && state.exe) installerApi.launch();
 }
 
 async function runUninstall(): Promise<void> {
@@ -92,7 +96,7 @@ async function runUninstall(): Promise<void> {
   render();
 }
 
-root.addEventListener("click", async (event) => {
+async function handleClick(event: MouseEvent): Promise<void> {
   const target = (event.target as HTMLElement).closest<HTMLElement>("[data-action]");
   if (!target) return;
   switch (target.dataset.action) {
@@ -129,13 +133,25 @@ root.addEventListener("click", async (event) => {
       await runUninstall();
       break;
     case "launch":
-      if (state.exe) installerApi.launch(state.exe);
+      if (state.exe) installerApi.launch();
       break;
     case "retry":
+      if (!state.dir) {
+        location.reload();
+        return;
+      }
       state.screen = "welcome";
       render();
       break;
   }
+}
+
+root.addEventListener("click", (event) => {
+  void handleClick(event).catch((error) => {
+    state.error = error instanceof Error ? error.message : String(error);
+    state.screen = "error";
+    render();
+  });
 });
 
 installerApi.onProgress(updateProgress);
@@ -152,7 +168,7 @@ installerApi
     state.info = {
       mode: "install",
       version: "0.1.0",
-      defaultDir: "C:\\Users\\user\\AppData\\Local\\Programs\\PrimeBypass",
+      defaultDir: "",
       installed: false,
     };
     state.error = (err as Error)?.message || "Ошибка инициализации установщика";

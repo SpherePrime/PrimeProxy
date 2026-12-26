@@ -684,22 +684,28 @@ pub(crate) fn router(app: App) -> Router {
         .layer(axum::middleware::from_fn(allow_shell_origin))
 }
 
-fn port() -> u16 {
-    std::env::var("PRIMECORE_PORT")
-        .ok()
-        .and_then(|value| value.trim().parse().ok())
-        .unwrap_or(DEFAULT_PORT)
+fn port(value: Option<&str>) -> std::io::Result<u16> {
+    match value {
+        None => Ok(DEFAULT_PORT),
+        Some(value) => value.trim().parse::<u16>().ok().filter(|port| *port > 0).ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "PRIMECORE_PORT должен быть числом от 1 до 65535")
+        }),
+    }
 }
 
-// Точка входа сервера в тестах не запускается: #[tokio::main] возможен
-// из бинаря, снаружи полезен только build_router.
-pub async fn run() {
-    let router = build_router();
-    let address = format!("127.0.0.1:{}", port());
-    let listener = tokio::net::TcpListener::bind(&address)
-        .await
-        .expect("порт свободен");
-    axum::serve(listener, router)
-        .await
-        .expect("сервер вертится");
+pub async fn run() -> std::io::Result<()> {
+    let address = format!("127.0.0.1:{}", port(std::env::var("PRIMECORE_PORT").ok().as_deref())?);
+    let listener = tokio::net::TcpListener::bind(&address).await.map_err(|error| {
+        std::io::Error::new(error.kind(), format!("Не удалось занять {address}: {error}"))
+    })?;
+    axum::serve(listener, build_router()).await
+}
+
+#[test]
+fn startup_port_requires_a_valid_nonzero_number() {
+    assert_eq!(port(None).unwrap(), DEFAULT_PORT);
+    assert_eq!(port(Some(" 17290 ")).unwrap(), 17290);
+    for value in ["0", "65536", "", "bad"] {
+        assert!(port(Some(value)).is_err());
+    }
 }

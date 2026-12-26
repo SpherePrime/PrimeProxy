@@ -19,6 +19,7 @@ export function NavTabs({ current, onNavigate, variant = "top" }: NavTabsProps) 
             className={`nav__item ${active ? "is-active" : ""}`}
             onClick={() => onNavigate(page.id)}
             aria-current={active ? "page" : undefined}
+            aria-label={page.title}
             title={page.title}
           >
             <Icon size={16} />

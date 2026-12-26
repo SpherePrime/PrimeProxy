@@ -1,3 +1,12 @@
+.hosts-catalog .tile__desc {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.hosts-catalog .tile__row {
+  height: 100%;
+}
+
 .tile__pending {
   display: inline-block;
   width: 6px;

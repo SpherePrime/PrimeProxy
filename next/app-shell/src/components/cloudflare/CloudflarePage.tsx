@@ -15,7 +15,7 @@ import {
 import type { AwgTunnelMode } from "./useCloudflareWarp";
 import { MetaGrid } from "../ui/MetaGrid";
 import { Notice } from "../ui/Notice";
-import { PageHead } from "../ui/PageHead";
+import { ServiceBadge } from "../ServiceBadge";
 import { Panel } from "../ui/Panel";
 import { PowerButton } from "../ui/PowerButton";
 import { useCloudflareWarp } from "./useCloudflareWarp";
@@ -29,6 +29,7 @@ function formatUptime(seconds: number): string {
 }
 
 const QUICK_SERVICE_PRESETS = [
+  { label: "YouTube", domain: "youtube.com" },
   { label: "Telegram", domain: "telegram.org" },
   { label: "Gemini", domain: "gemini.google.com" },
   { label: "Notion", domain: "notion.so" },
@@ -51,22 +52,22 @@ interface BuiltinModeOption {
 const BUILTIN_MODES: BuiltinModeOption[] = [
   {
     id: "split",
-    title: "Раздельный туннель (по доменам)",
-    desc: "Туннелирует только выбранные заблокированные ресурсы. Онлайн-игры (Steam, Epic Games), российские сайты и банковские сервисы идут напрямую без пинга и задержек.",
+    title: "По доменам",
+    desc: "Только сайты из списка используют WARP. Другие подключения идут напрямую.",
     badge: "Рекомендуется",
     tag: "Split Tunnel",
   },
   {
     id: "proxy",
-    title: "Локальный SOCKS5 прокси",
-    desc: "Поднимает локальный SOCKS5-прокси на 127.0.0.1:40000. Трафик ОС идёт напрямую — проксируются только выбранные программы и браузеры.",
+    title: "Локальный прокси",
+    desc: "Включите SOCKS5 в нужной программе и укажите адрес 127.0.0.1:40000.",
     badge: "Порт 40000",
     tag: "SOCKS5",
   },
   {
     id: "full",
-    title: "Полный системный туннель (TUN)",
-    desc: "Весь исходящий интернет-трафик компьютера направляется через туннель Cloudflare WARP (кроме зоны .ru/.su).",
+    title: "Вся система",
+    desc: "Направляет трафик компьютера через WARP с учётом исключений.",
     badge: "Весь трафик",
     tag: "TUN",
   },
@@ -86,10 +87,16 @@ export function CloudflarePage() {
   const currentMode: AwgTunnelMode = model.awgMode;
   const proxyAddress = "127.0.0.1:40000";
 
-  const copyProxy = () => {
-    void navigator.clipboard.writeText(proxyAddress);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+  const [copyError, setCopyError] = useState("");
+  const copyProxy = async () => {
+    setCopyError("");
+    try {
+      await navigator.clipboard.writeText(proxyAddress);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch (error) {
+      setCopyError(`Не удалось скопировать адрес: ${(error as Error).message}`);
+    }
   };
 
   const handleAddDomain = () => {
@@ -110,11 +117,11 @@ export function CloudflarePage() {
     ? currentMode === "proxy"
       ? `Работает в режиме локального SOCKS5-прокси на ${proxyAddress}. Трафик ОС идёт напрямую — направляйте через прокси нужные браузеры и программы.`
       : currentMode === "split"
-        ? "Раздельный туннель активен: только выбранные заблокированные ресурсы направляются через Cloudflare WARP. Игры и весь остальной трафик ПК идут напрямую без задержек."
-        : "Весь исходящий интернет-трафик компьютера защищён и направляется через зашифрованный туннель Cloudflare WARP."
+        ? "Только выбранные домены направляются через WARP. Остальной трафик идёт напрямую."
+        : "Системный туннель работает с заданными исключениями."
     : isConnecting
       ? "Устанавливается защищённое соединение с краевой сетью Cloudflare (AmneziaWG)…"
-      : "Встроенный туннель Cloudflare WARP: работает сразу без установки сторонних программ. Нажмите кнопку для подключения.";
+      : "Выберите режим ниже и нажмите «Подключить». Отдельный клиент Cloudflare не нужен.";
 
   const displayIp = model.awgTrace?.ip || status?.trace?.ip || "Запрос к Cloudflare...";
   const displayColo = model.awgTrace?.colo || status?.trace?.colo || "Определение...";
@@ -131,11 +138,16 @@ export function CloudflarePage() {
     await model.generateConfig();
   };
 
-  const handleCopyConfig = () => {
+  const handleCopyConfig = async () => {
     if (!activeConfigText) return;
-    void navigator.clipboard.writeText(activeConfigText);
-    setCopiedConf(true);
-    setTimeout(() => setCopiedConf(false), 2000);
+    setCopyError("");
+    try {
+      await navigator.clipboard.writeText(activeConfigText);
+      setCopiedConf(true);
+      setTimeout(() => setCopiedConf(false), 2000);
+    } catch (error) {
+      setCopyError(`Не удалось скопировать конфигурацию: ${(error as Error).message}`);
+    }
   };
 
   const handleDownloadConfig = () => {
@@ -157,56 +169,29 @@ export function CloudflarePage() {
 
   return (
     <div className="page">
-      <PageHead
-        eyebrow="Безопасность и обход блокировок"
-        title={
-          <>
-            Cloudflare <em>WARP (Встроенный)</em>
-          </>
-        }
-        lead="Встроенный быстрый туннель Cloudflare WARP на базе протокола AmneziaWG: работает сразу без установки сторонних программ и служб, с защитой от блокировок и низким пингом."
-        actions={
-          <span
-            className={`chip ${isConnected ? "chip--ok" : isConnecting ? "chip--warn" : "chip--mute"}`}
-          >
-            {isConnected
-              ? `Подключено (${modeTitle})`
-              : isConnecting
-                ? `Подключение (${modeTitle})…`
-                : "Отключено"}
-          </span>
-        }
-      />
-
       <div className="notices">
+        {copyError && <Notice tone="error">{copyError}</Notice>}
         {model.error && <Notice tone="error">{model.error}</Notice>}
         {model.notice && <Notice tone="ok">{model.notice}</Notice>}
       </div>
 
       {/* Hero-блок управления */}
       <section
-        className={`hero ${isConnected ? "is-on" : isConnecting ? "is-connecting" : ""}`}
+        className={`hero hero--compact ${isConnected ? "is-on" : isConnecting ? "is-connecting" : ""}`}
         aria-busy={model.busy}
       >
         <PowerButton
           on={isConnected}
           busy={model.busy}
-          label={
-            model.busy
-              ? "подождите"
-              : isConnected
-                ? "отключить"
-                : isConnecting
-                  ? "отменить"
-                  : "подключить"
-          }
+          disabled={!model.awgTunnel}
+          label={model.busy ? "подождите" : isConnected ? "отключить" : "подключить"}
           onClick={() => void model.toggle()}
         />
 
         <div className="hero__state">
-          <span className="eyebrow">Cloudflare Edge Network (AmneziaWG)</span>
+          <span className="eyebrow">Cloudflare WARP · AmneziaWG</span>
           <h1 className="hero__word" aria-live="polite">
-            {isConnected ? (
+            {!model.awgTunnel ? model.loading ? "Проверка…" : "Нет связи" : isConnected ? (
               <>
                 WARP <em>активен</em>
               </>
@@ -226,14 +211,12 @@ export function CloudflarePage() {
               { label: "Режим", value: modeTitle, tone: isConnected ? "tone-ok" : undefined },
               {
                 label: "Узел",
-                value: model.awgTunnel?.endpoint || model.selectedEndpoint || "Авто",
+                value: status.endpoint,
               },
               { label: "Дата-центр", value: isConnected ? displayColo : "—" },
               {
                 label: "WARP",
-                value: isConnected
-                  ? (model.awgTrace?.warp || "ON").toUpperCase()
-                  : "OFF",
+                value: model.awgTrace?.warp?.toUpperCase() || "—",
                 tone: isConnected ? "tone-ok" : "tone-mute",
               },
               {
@@ -246,7 +229,7 @@ export function CloudflarePage() {
               },
               {
                 label: "Игры",
-                value: model.gameFilter ? "напрямую" : "в туннеле",
+                value: model.gameFilter ? "напрямую" : "без фильтра",
                 tone: model.gameFilter ? "tone-ok" : undefined,
               },
               {
@@ -258,12 +241,11 @@ export function CloudflarePage() {
         </div>
       </section>
 
-      <div className="layout">
-        <div className="layout__main">
+      <div className="stack">
           {/* Режимы работы встроенного WARP */}
           <Panel
             title="Режим работы туннеля"
-            note="Встроенный туннель не требует установки Cloudflare WARP в Windows и использует протокол AmneziaWG для защиты от блокировок."
+            note="При смене режима активный туннель переподключится."
           >
             <div className="warp-modes">
               {BUILTIN_MODES.map((item) => {
@@ -274,7 +256,8 @@ export function CloudflarePage() {
                     type="button"
                     data-warp-mode={item.id}
                     className={`warp-mode-card ${active ? "is-active" : ""}`}
-                    onClick={() => model.setAwgMode(item.id)}
+                    aria-pressed={active}
+                    onClick={() => !active && model.setAwgMode(item.id)}
                     disabled={model.busy}
                   >
                     <div className="warp-mode-card__head">
@@ -282,7 +265,7 @@ export function CloudflarePage() {
                       {active && <span className="chip chip--accent chip--xs">Выбран</span>}
                     </div>
                     <p className="warp-mode-card__desc">{item.desc}</p>
-                    <div style={{ display: "flex", gap: "6px", marginTop: "12px" }}>
+                    <div className="warp-mode-card__tags">
                       <span className="chip chip--mute chip--sm">{item.badge}</span>
                       {item.tag && <span className="chip chip--sm">{item.tag}</span>}
                     </div>
@@ -297,14 +280,14 @@ export function CloudflarePage() {
                 <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
                   <IconGamepad size={18} />
                   <span className="warp-game-filter-title">
-                    Игровой режим (Game Filter)
+                    Игровой фильтр
                   </span>
                   <span className={`chip chip--xs ${model.gameFilter ? "chip--ok" : "chip--mute"}`}>
                     {model.gameFilter ? "Защита игр активна" : "Обычный режим"}
                   </span>
                 </div>
                 <p className="warp-game-filter-desc">
-                  Игры (Steam, Epic Games, Microsoft Store, Roblox, Valorant и др.) и игровой UDP-трафик полностью идут напрямую без перехвата туннелем WARP, гарантируя минимальный пинг и отсутствие дропов.
+                  Исключает игровые сервисы и игровой UDP-трафик из туннеля.
                 </p>
               </div>
               <button
@@ -315,7 +298,7 @@ export function CloudflarePage() {
                 style={{ whiteSpace: "nowrap" }}
               >
                 <IconGamepad size={14} />
-                <span>{model.gameFilter ? "Игровой фильтр: ВКЛ" : "Включить игровой фильтр"}</span>
+                <span>{model.gameFilter ? "Выключить" : "Включить"}</span>
               </button>
             </div>
 
@@ -377,6 +360,8 @@ export function CloudflarePage() {
                       <button
                         key={p.domain}
                         type="button"
+                        aria-pressed={alreadyIn}
+                        disabled={model.busy}
                         className={`chip chip--xs ${alreadyIn ? "chip--ok" : "chip--mute"}`}
                         style={{ cursor: "pointer", border: "1px solid var(--line)" }}
                         onClick={() => {
@@ -388,7 +373,8 @@ export function CloudflarePage() {
                         }}
                         title={alreadyIn ? `Удалить ${p.domain}` : `Добавить ${p.domain}`}
                       >
-                        {alreadyIn ? `✓ ${p.label}` : `+ ${p.label}`}
+                        <ServiceBadge name={p.label} size={20} /> {p.label}
+                        {alreadyIn ? <IconCheck size={12} /> : <IconPlus size={12} />}
                       </button>
                     );
                   })}
@@ -442,8 +428,8 @@ export function CloudflarePage() {
 
           {/* Узел подключения (Endpoint Scanner) */}
           <Panel
-            title="Узел подключения (Endpoint Scanner)"
-            note="Сканирование узлов Cloudflare WARP для выбора минимального пинга и надёжного коннекта."
+            title="Узел подключения"
+            note="Сравните задержку узлов Cloudflare или оставьте автоматический выбор."
             meta={
               <span className={`chip ${model.selectedEndpoint !== "auto" ? "chip--accent" : "chip--mute"}`}>
                 {model.selectedEndpoint !== "auto" ? model.selectedEndpoint : "Авто"}
@@ -459,7 +445,7 @@ export function CloudflarePage() {
               >
                 {model.scanningEndpoints ? <span className="spinner" /> : <IconSearch size={14} />}
                 <span>
-                  {model.scanningEndpoints ? "Сканирую узлы Cloudflare…" : "Сканировать узлы (35 кандидатов)"}
+                  {model.scanningEndpoints ? "Сканирую узлы Cloudflare…" : "Сканировать узлы"}
                 </span>
               </button>
 
@@ -598,7 +584,6 @@ export function CloudflarePage() {
               </p>
             )}
           </Panel>
-        </div>
       </div>
     </div>
   );

@@ -262,6 +262,10 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
     async (target: string, enable: boolean, resolved?: TargetDnsState) => {
       const match = findServiceMatch(target);
       if (!match) return;
+      if (!status || (status.platform === "windows" && !status.root)) {
+        setError(!status ? "Не удалось обновить hosts: ядро недоступно." : "Выбор сохранён, но для обновления hosts нужны права администратора.");
+        return;
+      }
       try {
         await updateHosts(async () => {
           const dns = resolved ?? loadTargetDnsMap()[target];
@@ -277,10 +281,10 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
         setError(`Hosts (${target}): ${(e as Error).message}`);
       }
     },
-    [],
+    [status?.platform, status?.root],
   );
 
-  const disableGameTargetsInMap = useCallback(() => {
+  const disableGameTargetsInMap = useCallback((sync: boolean) => {
     const saved = loadEnabled();
     const games = new Set([...Object.keys(saved).filter(isGameTarget), ...GAME_TARGETS]);
     const changes: Record<string, boolean> = {};
@@ -288,7 +292,7 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
       if (!isEnabled(game, saved)) continue;
       changes[game] = false;
       saveEnabled(game, false);
-      void syncHostsForTarget(game, false);
+      if (sync) void syncHostsForTarget(game, false);
     }
     if (Object.keys(changes).length) setEnabledMap((prev) => ({ ...prev, ...changes }));
   }, [syncHostsForTarget]);
@@ -367,7 +371,7 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
         setExcludeGames(exGames);
         saveExcludeGames(exGames);
         if (exGames) {
-          disableGameTargetsInMap();
+          disableGameTargetsInMap(false);
           setRankingVersion((v) => v + 1);
         }
       })
@@ -386,7 +390,7 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
         setExcludeGames(exGames);
         saveExcludeGames(exGames);
         if (exGames) {
-          disableGameTargetsInMap();
+          disableGameTargetsInMap(true);
         }
         setRankingVersion((v) => v + 1);
         setLastFullTuneTime(null);
@@ -414,6 +418,7 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
         if (!initialized) {
           const [list, rights] = await Promise.all([fetchPresets(), fetchPrivilege().catch(() => null)]);
           if (!alive) return;
+          if (list.length === 0) throw new Error("Каталог профилей пуст. Проверьте файлы приложения.");
           setPresets(list);
           setPrivilege(rights);
           initialized = true;
@@ -421,7 +426,11 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
         setPollError("");
       } catch (e) {
         initialized = false;
-        if (alive) setPollError((e as Error).message);
+        if (alive) {
+          setStatus(null);
+          setPrivilege(null);
+          setPollError(e instanceof TypeError ? "Проверьте, запущен ли primecore-server. Повторяю подключение…" : (e as Error).message);
+        }
       }
       if (alive) timer = window.setTimeout(poll, STATUS_POLL_MS);
     }
@@ -455,10 +464,10 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
   }, [visible]);
 
   const startRef = useRef<() => Promise<void>>();
-  const stopRef = useRef<() => Promise<void>>();
+  const stopRef = useRef<() => Promise<boolean>>();
 
   const restart = useCallback(async () => {
-    if (stopRef.current) await stopRef.current();
+    if (!(await stopRef.current?.())) return;
     await new Promise((r) => setTimeout(r, 250));
     if (startRef.current) await startRef.current();
   }, []);
@@ -556,6 +565,22 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
       const excludedProcessNames = excludedApps.map((a) => a.name).filter(Boolean);
 
       if (currentlyInWarp) {
+        try {
+          if (nextWarpTargets.length === 0) {
+            await stopWarpTunnel();
+          } else {
+            const result = await startWarpTunnel({
+              mode: "split",
+              domains: getWarpDomainsForTargets(nextWarpTargets, customServices),
+              excluded_processes: excludedProcessNames,
+              proxy_port: 40000,
+            });
+            if (!result.ok || !result.running) throw new Error(result.error || result.last_error || "Туннель не запустился.");
+          }
+        } catch (e) {
+          setError(`Не удалось изменить маршруты WARP: ${(e as Error).message}`);
+          return;
+        }
         setWarpFallbackTargets(nextWarpTargets);
         try {
           if (nextWarpTargets.length > 0) {
@@ -564,18 +589,6 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
             localStorage.removeItem("primebypass_warp_fallback");
           }
         } catch (_) {}
-
-        if (nextWarpTargets.length === 0) {
-          await stopWarpTunnel().catch(() => undefined);
-        } else {
-          const remainingDomains = getWarpDomainsForTargets(nextWarpTargets, customServices);
-          await startWarpTunnel({
-            mode: "split",
-            domains: remainingDomains,
-            excluded_processes: excludedProcessNames,
-            proxy_port: 40000,
-          }).catch(() => undefined);
-        }
 
         const match = findServiceMatch(target);
         const domains = match ? match.domains : [targetProbe(target)].filter(Boolean);
@@ -691,8 +704,7 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
                 .filter(Boolean),
             ),
           ];
-          if (newNames.length > 0) {
-            await startWithNames(newNames);
+          if (newNames.length > 0 && await startWithNames(newNames)) {
             setAutoNote(
               `Профиль для ${target} переключён на «${presetName}» и применён к активному обходу.`,
             );
@@ -767,7 +779,7 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
         for (let idx = 0; idx < candidates.length; idx += 1) {
           const candidate = candidates[idx];
           if (wasRunning || idx > 0) {
-            await stopWs().catch(() => undefined);
+            await stopWs();
             await new Promise((r) => setTimeout(r, 300));
           }
 
@@ -851,7 +863,7 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
           );
         }
 
-        await stopWs().catch(() => undefined);
+        await stopWs();
         await new Promise((r) => setTimeout(r, 300));
 
         if (wasRunning) {
@@ -865,20 +877,16 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
             );
           const finalNames = [...new Set([...otherNames, fallbackName].filter(Boolean))];
           if (finalNames.length > 0) {
-            await startWs(finalNames, port, mode, avoidGamePorts).catch((e) => {
-              setError(String((e as Error).message));
-            });
+            await startWs(finalNames, port, mode, avoidGamePorts);
           }
         } else if (winner && winner.status === "ok") {
           const finalNames = [...new Set([...otherNames, winner.name].filter(Boolean))];
           if (finalNames.length > 0) {
-            await startWs(finalNames, port, mode, avoidGamePorts).catch((e) => {
-              setError(String((e as Error).message));
-            });
+            await startWs(finalNames, port, mode, avoidGamePorts);
           }
         }
 
-        setStatus(await fetchWsStatus().catch(() => status));
+        setStatus(await fetchWsStatus());
         setRankingVersion((v) => v + 1);
 
         const summary = measurements
@@ -998,7 +1006,10 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
         if (!granted) return;
       }
       await startWs(names, port, mode, avoidGamePorts);
-      setStatus(await fetchWsStatus());
+      const current = await fetchWsStatus();
+      setStatus(current);
+      if (!current.running) throw new Error("Движок завершился после запуска. Проверьте журнал.");
+      return true;
     } catch (e) {
       const err = e as WsStartError;
       setError(String(err.message));
@@ -1051,16 +1062,17 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
       if (result.ok && result.already) return true;
       if (!result.ok) setError(result.error ?? "Права не выданы — без них движок не запустится.");
       return false;
+    } catch (error) {
+      setError(`Не удалось запросить права администратора: ${(error as Error).message}`);
+      return false;
     } finally {
       setElevating(false);
     }
   }
 
   async function start() {
-    if (status && !status.root && status.platform === "windows") {
-      const ready = await requestElevation();
-      if (!ready) return;
-    }
+    if (!status || pollError || presets.length === 0) return;
+    if (status.platform === "windows" && !status.root && !(await requestElevation())) return;
     const activeGroups = specificGroups
       .filter((group) => {
         if (excludeGames && isGameTarget(group.target)) return false;
@@ -1093,14 +1105,18 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
     setError("");
     try {
       await stopWs();
+      const current = await fetchWsStatus();
+      setStatus(current);
+      if (current.running) throw new Error("Движок всё ещё работает. Проверьте журнал.");
       if (warpFallbackTargets.length > 0) await stopWarpTunnel();
       setWarpFallbackTargets([]);
       try {
         localStorage.removeItem("primebypass_warp_fallback");
       } catch (_) {}
-      setStatus(await fetchWsStatus());
+      return true;
     } catch (e) {
       setError(String((e as Error).message));
+      return false;
     } finally {
       setStopping(false);
     }
@@ -1116,6 +1132,10 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
       return;
     }
 
+    if (!status || pollError) return;
+    if ((options?.autoStart || options?.forceFull) && status.platform === "windows" && !status.root) {
+      if (!(await requestElevation())) return;
+    }
     const isTargetExcluded = (target: string) =>
       (excludeGames && isGameTarget(target)) || effectiveExcludedTargetSet.has(target);
 
@@ -1155,9 +1175,9 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
     try {
       if (forceFull && wasRunningInitially) {
         setAutoNote("Останавливаю текущий обход для полного переподбора конфигов и DNS…");
-        await stopWs().catch(() => undefined);
+        await stopWs();
         await new Promise((r) => setTimeout(r, 300));
-        setStatus(await fetchWsStatus().catch(() => status));
+        setStatus(await fetchWsStatus());
       }
 
       const tuneConfigsAndWarp = async (params: {
@@ -1228,7 +1248,7 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
           if (names.length === 0) break;
 
           if (r > 0 || Boolean(status?.running) || Object.keys(initialLocked).length > 0) {
-            await stopWs().catch(() => undefined);
+            await stopWs();
             await new Promise((rWait) => setTimeout(rWait, 250));
           }
 
@@ -1346,12 +1366,10 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
         // чтобы отследить конфликты слияния пресетов (например YouTube/LinkedIn после добавления следующего конфига).
         let finalLockedNames = [...new Set(Object.values(lockedPreset).filter(Boolean))];
         if (stillFailing.length > 0) {
-          await stopWs().catch(() => undefined);
+          await stopWs();
           if (finalLockedNames.length > 0) {
             await new Promise((rWait) => setTimeout(rWait, 250));
-            await startWs(finalLockedNames, port, mode, avoidGamePorts).catch((e) => {
-              setError(String((e as Error).message));
-            });
+            await startWs(finalLockedNames, port, mode, avoidGamePorts);
           }
         }
 
@@ -1400,21 +1418,19 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
               const survivingNames = [
                 ...new Set(Object.values(lockedPreset).filter(Boolean)),
               ];
-              await stopWs().catch(() => undefined);
+              await stopWs();
               if (survivingNames.length > 0) {
                 await new Promise((rWait) => setTimeout(rWait, 250));
-                await startWs(survivingNames, port, mode, avoidGamePorts).catch((e) => {
-                  setError(String((e as Error).message));
-                });
+                await startWs(survivingNames, port, mode, avoidGamePorts);
               }
               finalLockedNames = survivingNames;
             }
           }
         } else if (targetsToTune.every((t) => !lockedPreset[t])) {
-          await stopWs().catch(() => undefined);
+          await stopWs();
         }
 
-        setStatus(await fetchWsStatus().catch(() => status));
+        setStatus(await fetchWsStatus());
 
         // Очищаем старые/ложные WARP-бейджи до проверки реального подключения WARP
         setWarpFallbackTargets(existingWarpTargets);
@@ -1431,8 +1447,8 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
 
         // Фаза 3: встроенный AmneziaWG WARP (sing-box-lx) в приоритете, fallback на warp-cli, никаких фейковых бейджей
         if (stillFailing.length === 0) {
-          if (existingWarpTargets.length === 0) {
-            await stopWarpTunnel().catch(() => undefined);
+          if (existingWarpTargets.length === 0 && warpFallbackTargets.length > 0) {
+            await stopWarpTunnel();
           }
           setAutoNote(
             `Авто-подбор завершён: разблокированы все ${allTargetNames.length} сервисов (${allTargetNames.join(", ")}). Чистый DNS и обход активны.`,
@@ -1550,7 +1566,7 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
               }
               setDnsMap((prev) => ({ ...prev, ...warpDnsPatch }));
             } else if (amneziaTunnelOk && existingWarpTargets.length === 0) {
-              await stopWarpTunnel().catch(() => undefined);
+              await stopWarpTunnel();
             }
 
             const parts: string[] = [];
@@ -1687,7 +1703,7 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
           next[group.target] = picked.includes(group.target);
         }
         saveEnabled(group.target, next[group.target]);
-        if (!next[group.target] && isEnabled(group.target, enabledMap)) {
+        if (!next[group.target] && isEnabled(group.target, enabledMap) && (options?.autoStart || pendingAutoStartRef.current)) {
           hostsClearPromises.push(syncHostsForTarget(group.target, false));
         }
       }
@@ -1705,9 +1721,9 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
               const bench = await benchmarkAllDnsForDomains(domains);
               updatedDnsMap[item.target] = bench.state;
               saveTargetDns(item.target, bench.state);
-              dnsSyncPromises.push(
-                syncHostsForTarget(item.target, true, bench.state),
-              );
+              if (options?.autoStart || pendingAutoStartRef.current) {
+                dnsSyncPromises.push(syncHostsForTarget(item.target, true, bench.state));
+              }
             } catch {
               // ignore
             }
@@ -1732,7 +1748,7 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
         } catch (_) {}
         setAutoNote(
           picked.length > 0
-            ? `Авто-подбор завершён: найден чистый DNS и стартовый профиль для ${picked.length} заблокированных сервисов (${picked.join(", ")}). Нажмите «Включить» для перебора и запуска обхода.`
+            ? `Нужен обход: ${picked.join(", ")}. Нажмите «Включить», чтобы подобрать профили.`
             : "Все проверяемые сервисы доступны напрямую без блокировки — обход не требуется.",
         );
         return;
@@ -1759,6 +1775,7 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
         markFullTune: true,
       });
     } catch (e) {
+      setAutoNote("");
       setError(String((e as Error).message));
     } finally {
       autoRunningRef.current = false;
@@ -1829,12 +1846,12 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
 
   useEffect(() => {
     if (presets.length === 0 || !status || autoRunning) return;
-    let restart = false;
+    let restartNeeded = false;
     let forceFullTune = false;
     try {
       if (localStorage.getItem("pp.restart_needed") === "1") {
         localStorage.removeItem("pp.restart_needed");
-        restart = true;
+        restartNeeded = true;
       }
       if (localStorage.getItem("pp.force_full_tune") === "1") {
         localStorage.removeItem("pp.force_full_tune");
@@ -1843,7 +1860,11 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
     } catch {
       // ignore
     }
-    if (restart || forceFullTune) {
+    if (restartNeeded || forceFullTune) {
+      if (elevationBridge()?.restricted) {
+        setError("Автоматический перезапуск отменён: нужны права администратора.");
+        return;
+      }
       setEnabledMap(loadEnabled());
       setRankingVersion((v) => v + 1);
       if (forceFullTune) {
@@ -1853,27 +1874,31 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
       } else {
         chooseProfileMode("profiles");
         if (status.running) {
-          void stop().then(() => void start());
+          void restart();
         } else {
           void start();
         }
       }
     }
-  }, [presets.length, status, chooseProfileMode, autoRunning]);
+  }, [presets.length, status, chooseProfileMode, autoRunning, restart]);
 
   useEffect(() => {
     elevationBridge()
       ?.takeAutostart()
       .then((flag) => flag && setElevatedStart(true))
-      .catch(() => undefined);
+      .catch((error) => setError(`Не удалось восстановить запуск: ${error.message}`));
   }, []);
 
   useEffect(() => {
-    if (!autostart || presets.length === 0 || !status) return;
+    if (!autostart || presets.length === 0 || !status || pollError || starting || elevating) return;
     if (startRequested) onConsumed();
     setElevatedStart(false);
     if (!status.running) void start();
   });
+
+  useEffect(() => {
+    if (error || pollError) elevationBridge()?.showFailure();
+  }, [error, pollError]);
 
   const running = status?.running ?? false;
   const busy = starting || stopping || granting || awaitingGrant || elevating;

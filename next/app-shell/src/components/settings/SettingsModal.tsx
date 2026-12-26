@@ -1,8 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { fetchTgProxy, startTgProxy } from "../../api";
-import { AppSettings, filesBridge, settingsBridge } from "../../electronBridge";
+import { AppSettings, settingsBridge } from "../../electronBridge";
 import { saveExcludeGames } from "../bypass/presetCatalog";
-import { IconCheck, IconClose, IconExternal, IconRefresh, IconSend, IconSettings } from "../Icons";
+import { openProxyLink } from "../telegram/useTgProxy";
+import { Notice } from "../ui/Notice";
+import { IconClose, IconRefresh, IconSend, IconSettings } from "../Icons";
 import { Dropdown } from "../ui/Dropdown";
 import { Switch } from "../ui/Switch";
 import "../../styles/components/settings.css";
@@ -34,15 +36,20 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
     checkIntervalMinutes: 60,
   });
   const [checkingUpdate, setCheckingUpdate] = useState(false);
-  const [updateMessage, setUpdateMessage] = useState<string | null>(null);
-  const [tgNotice, setTgNotice] = useState<string | null>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [updateMessage, setUpdateMessage] = useState<{ ok: boolean; message: string } | null>(null);
+  const [tgNotice, setTgNotice] = useState<{ tone: "ok" | "error" | "hint"; message: string } | null>(null);
 
   const [saving, setSaving] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saveError, setSaveError] = useState("");
   useEffect(() => {
     if (!isOpen) return;
+    const opener = document.activeElement;
+    const modal = dialog.current!;
+    modal.showModal();
     let active = true;
+    setTgNotice(null);
     setLoading(true);
     setSaveError("");
     setUpdateMessage(null);
@@ -54,7 +61,11 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
     }).catch(() => {
       if (active) setSaveError("Не удалось прочитать настройки.");
     });
-    return () => { active = false; };
+    return () => {
+      active = false;
+      modal.close();
+      if (opener instanceof HTMLElement) opener.focus();
+    };
   }, [isOpen]);
 
   if (!isOpen) return null;
@@ -79,27 +90,14 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
   const toggle = (key: keyof AppSettings) => save({ [key]: !settings[key] });
 
   const handleOpenTelegram = async () => {
-    setTgNotice("Подключаю Telegram к встроенному MTProto прокси…");
+    setTgNotice({ tone: "hint", message: "Запускаю прокси Telegram…" });
     try {
-      let data = await fetchTgProxy();
-      if (!data.running) {
-        await startTgProxy(data.host || "127.0.0.1", data.port || 1443, data.front || "");
-        data = await fetchTgProxy();
-        if (!data.running) throw new Error(data.last_error || "Прокси Telegram не запустился.");
-      }
-      const fb = filesBridge();
-      if (fb) {
-        const result = await fb.open(data.link);
-        if (!result.ok) throw new Error(result.error || "Не удалось открыть Telegram.");
-      } else {
-        window.open(data.link, "_blank");
-      }
-      setTgNotice("Ссылка прокси открыта в Telegram");
-      setTimeout(() => setTgNotice(null), 3500);
+      const data = await fetchTgProxy();
+      const proxy = data.running ? data : await startTgProxy(data.host, data.port, data.domain || "");
+      await openProxyLink(proxy.link);
+      setTgNotice({ tone: "ok", message: "Подтвердите подключение в Telegram." });
     } catch (e) {
-      console.error("Failed to open Telegram link:", e);
-      setTgNotice(`Не удалось подключить Telegram: ${e instanceof Error ? e.message : String(e)}`);
-      setTimeout(() => setTgNotice(null), 5000);
+      setTgNotice({ tone: "error", message: `Не удалось подключить Telegram: ${e instanceof Error ? e.message : String(e)}` });
     }
   };
 
@@ -108,17 +106,19 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
     setUpdateMessage(null);
     try {
       const res = await settingsBridge().checkUpdates();
-      setUpdateMessage(res.message || `Текущая версия ${res.currentVersion} актуальна.`);
+      setUpdateMessage(res);
     } catch (err) {
-      setUpdateMessage("Не удалось связаться с сервером обновлений.");
+      setUpdateMessage({ ok: false, message: "Не удалось связаться с сервером обновлений." });
     } finally {
       setCheckingUpdate(false);
     }
   };
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-dialog" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true">
+    <dialog ref={dialog} className="modal-backdrop" onClick={onClose} aria-label="Настройки"
+      onCancel={(event) => { event.preventDefault(); onClose(); }}
+      onKeyDown={(event) => { if (event.key === "Escape" && dialog.current?.querySelector(".dropdown.is-open")) event.preventDefault(); }}>
+      <div className="modal-dialog" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <div className="modal-title-group">
             <IconSettings size={20} className="modal-icon" />
@@ -129,8 +129,8 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
           </button>
         </div>
 
+        {saveError && <Notice tone="error">{saveError}</Notice>}
         <div className="modal-body">
-          {saveError && <div role="alert" className="update-notice">{saveError}</div>}
           <div className="settings-section">
             <h3 className="settings-section__title">Система и автозапуск</h3>
 
@@ -257,6 +257,7 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
               <button
                 type="button"
                 className="btn btn--outline btn--sm"
+                disabled={tgNotice?.tone === "hint"}
                 onClick={() => void handleOpenTelegram()}
                 title="Открыть добавление прокси прямо в приложении Telegram"
               >
@@ -264,12 +265,7 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
                 <span>Открыть в Telegram</span>
               </button>
             </div>
-            {tgNotice && (
-              <div className="update-notice">
-                <IconCheck size={14} />
-                <span>{tgNotice}</span>
-              </div>
-            )}
+            {tgNotice && <Notice tone={tgNotice.tone}>{tgNotice.message}</Notice>}
           </div>
 
           <div className="settings-section">
@@ -289,11 +285,7 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
                 {checkingUpdate ? "Проверка…" : "Проверить обновление"}
               </button>
             </div>
-            {updateMessage && (
-              <div className="update-notice">
-                <span>{updateMessage}</span>
-              </div>
-            )}
+            {updateMessage && <Notice tone={updateMessage.ok ? "ok" : "error"}>{updateMessage.message}</Notice>}
           </div>
         </div>
 
@@ -303,6 +295,6 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
           </button>
         </div>
       </div>
-    </div>
+    </dialog>
   );
 }

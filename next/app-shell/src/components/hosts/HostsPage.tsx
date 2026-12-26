@@ -17,15 +17,11 @@ export function HostsPage() {
     <div className="page">
       <PageHead
         eyebrow="Разблокировка"
-        title={
-          <>
-            Сервисы <em>в один клик</em>
-          </>
-        }
-        lead="При применении приложение запросит IPv4 для каждого нового домена у Cloudflare DNS и запишет адреса в hosts."
+        title={<>Настройка <em>сервисов</em></>}
+        lead="Выберите сервисы и нажмите «Применить». Адреса доменов будут получены через Cloudflare DNS и записаны в hosts."
         actions={
           <span className="chip chip--accent">
-            настроено {model.unlockedCount} из {SERVICES.length}
+            {model.loaded ? `полностью ${model.unlockedCount} из ${SERVICES.length} · частично ${model.partialCount}` : "hosts"}
           </span>
         }
       />
@@ -39,8 +35,7 @@ export function HostsPage() {
         <div className="layout__main">
           <Panel
             title="Каталог сервисов"
-            note="Тумблер включает сервис целиком. Изменения копятся справа и пишутся одной кнопкой."
-            meta={<span className="chip">выбрано {model.selectedCount}</span>}
+            meta={model.loaded && <span className="chip">выбрано {model.selectedCount}</span>}
           >
             <div className="toolbar">
               <SearchBox value={model.search} onChange={model.setSearch} placeholder="Найти сервис или домен…" />
@@ -57,7 +52,7 @@ export function HostsPage() {
             {model.visibleCategories.length === 0 ? (
               <EmptyState title="Ничего не найдено">Измените запрос или очистите поиск.</EmptyState>
             ) : (
-              <div className="categories">
+              <div className="categories hosts-catalog">
                 {model.visibleCategories.map((category) => (
                   <div className="category" key={category.title}>
                     <h3 className="category__title">

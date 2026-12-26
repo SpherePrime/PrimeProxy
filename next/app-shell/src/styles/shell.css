@@ -328,13 +328,27 @@
   outline: none;
 }
 
-@media (max-width: 1420px) {
-  .nav__label {
+@media (max-width: 1440px) {
+  .nav__item {
+    padding: 0 9px;
+    gap: 6px;
+    font-size: 13px;
+  }
+}
+
+@media (max-width: 1300px) {
+  .topbar .nav__item:not(.is-active) .nav__label {
     display: none;
   }
 
   .nav__item {
     padding: 0 11px;
+  }
+}
+
+@media (max-width: 990px) {
+  .brand__name, .nav__label {
+    display: none;
   }
 }
 

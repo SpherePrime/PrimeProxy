@@ -16,8 +16,16 @@ contextBridge.exposeInMainWorld("electronAPI", {
     },
   },
   elevation: {
+    restricted: process.argv.includes("--pb-restricted"),
     request: (options) => ipcRenderer.invoke("app:elevate", options),
     takeAutostart: () => ipcRenderer.invoke("app:take-autostart"),
+    showFailure: () => ipcRenderer.send("app:show-failure"),
+    refreshTray: () => ipcRenderer.send("app:refresh-tray"),
+    onToggleWarp: (callback) => {
+      const listener = () => callback();
+      ipcRenderer.on("app:toggle-warp", listener);
+      return () => ipcRenderer.removeListener("app:toggle-warp", listener);
+    },
     onStartBypass: (callback) => {
       const listener = () => callback();
       ipcRenderer.on("app:start-bypass", listener);

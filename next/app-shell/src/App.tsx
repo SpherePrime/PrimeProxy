@@ -1,7 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { fetchTgProxy, startTgProxy } from "./api";
 import { BypassPage } from "./components/bypass/BypassPage";
 import { CheckPage } from "./components/check/CheckPage";
+import { toggleSavedWarp } from "./components/cloudflare/useCloudflareWarp";
+import { Notice } from "./components/ui/Notice";
 import { CloudflarePage } from "./components/cloudflare/CloudflarePage";
 import { DnsPage } from "./components/dns/DnsPage";
 import { HostsPage } from "./components/hosts/HostsPage";
@@ -20,6 +22,32 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const engine = useEngineStatus();
   const [startRequested, setStartRequested] = useState(false);
+  const [startupErrors, setStartupErrors] = useState<string[]>([]);
+  const warpPending = useRef(false);
+
+  function reportFailure(service: string, error: unknown) {
+    const message = `${service}: ${error instanceof Error ? error.message : String(error)}`;
+    setStartupErrors((previous) => [...new Set([...previous, message])]);
+    elevationBridge()?.showFailure();
+  }
+
+  async function handleWarp(autostart: boolean) {
+    if (warpPending.current) return;
+    warpPending.current = true;
+    try {
+      await toggleSavedWarp(autostart);
+    } catch (error) {
+      reportFailure("Cloudflare WARP", error);
+    } finally {
+      warpPending.current = false;
+      elevationBridge()?.refreshTray();
+    }
+  }
+
+  useEffect(() => elevationBridge()?.onToggleWarp(() => void handleWarp(false)), []);
+  useEffect(() => {
+    document.getElementById("main")?.scrollTo(0, 0);
+  }, [page]);
 
   useEffect(() => elevationBridge()?.onStartBypass(() => {
     setPage("bypass");
@@ -32,19 +60,22 @@ export function App() {
       .get()
       .then(async (settings) => {
         if (!active) return;
-        if (settings.autoBypass) setStartRequested(true);
+        if (!elevationBridge()?.restricted) {
+          if (settings.autoBypass) setStartRequested(true);
+          if (settings.autoWarp) void handleWarp(true);
+        }
         if (settings.autoTelegram) {
           try {
             const status = await fetchTgProxy();
             if (active && !status.running) {
-              await startTgProxy(status.host || "127.0.0.1", status.port || 1443, status.front || "");
+              await startTgProxy(status.host || "127.0.0.1", status.port || 1443, status.domain || "");
             }
           } catch (e) {
-            console.error("Auto-start Telegram proxy failed:", e);
+            if (active) reportFailure("Автозапуск прокси Telegram", e);
           }
         }
       })
-      .catch(() => undefined);
+      .catch((error) => { if (active) reportFailure("Загрузка настроек", error); });
     return () => { active = false; };
   }, []);
 
@@ -62,6 +93,18 @@ export function App() {
       />
       <div className="app__body">
         <main className="content" id="main" tabIndex={-1}>
+          {(startupErrors.length > 0 || elevationBridge()?.restricted) && (
+            <div className="startup-errors">
+              {elevationBridge()?.restricted && (
+              <Notice tone="warn">Ограниченный режим. Обход и WARP не запущены автоматически. При включении обхода Windows снова запросит права администратора.</Notice>
+            )}
+            {startupErrors.map((message) => (
+                <Notice key={message} tone="error" actions={
+                  <button type="button" className="btn btn--ghost btn--sm" onClick={() => setStartupErrors((list) => list.filter((item) => item !== message))}>Закрыть</button>
+                }>{message}</Notice>
+              ))}
+            </div>
+          )}
           <BypassPage visible={page === "bypass"} startRequested={startRequested} onConsumed={() => setStartRequested(false)} />
           {page === "hosts" && <HostsPage />}
           {page === "cloudflare" && <CloudflarePage />}

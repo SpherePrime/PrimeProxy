@@ -49,7 +49,9 @@ struct Running {
     port: u16,
     front: String,
     started_at: i64,
-    tasks: Vec<tokio::task::JoinHandle<()>>,
+    shutdown: tokio::sync::oneshot::Sender<()>,
+    accept: tokio::task::JoinHandle<()>,
+    refresh: tokio::task::JoinHandle<()>,
 }
 
 struct Shared {
@@ -100,6 +102,11 @@ pub fn parse_secret(hex: &str) -> Option<[u8; 16]> {
 
 #[must_use]
 pub fn proxy_link(host: &str, port: u16, secret: &str) -> String {
+    let host = match host {
+        "0.0.0.0" => "127.0.0.1",
+        "::" => "::1",
+        other => other,
+    };
     format!("tg://proxy?server={host}&port={port}&secret=dd{secret}")
 }
 
@@ -120,7 +127,13 @@ impl Tunnel {
     }
 
     pub async fn running(&self) -> Option<(String, u16, String, i64)> {
-        let guard = self.running.lock().await;
+        let mut guard = self.running.lock().await;
+        if guard.as_ref().is_some_and(|item| item.accept.is_finished()) {
+            if let Some(item) = guard.take() {
+                item.refresh.abort();
+                *self.stats.last_error.lock().await = "Прокси остановился. Запустите его снова.".to_string();
+            }
+        }
         guard
             .as_ref()
             .map(|item| (item.host.clone(), item.port, item.front.clone(), item.started_at))
@@ -134,7 +147,10 @@ impl Tunnel {
         let secret = parse_secret(secret).ok_or_else(|| "секрет прокси должен быть из 32 hex-символов".to_string())?;
         let listener = TcpListener::bind((host, port))
             .await
-            .map_err(|error| format!("не удалось занять {host}:{port}: {error}"))?;
+            .map_err(|error| match error.kind() {
+                std::io::ErrorKind::AddrInUse => format!("Порт {port} занят. Выберите другой порт в настройках прокси."),
+                _ => format!("Не удалось занять {host}:{port}: {error}"),
+            })?;
         let port = listener.local_addr().map_or(port, |address| address.port());
 
         let front = match worker.as_deref() {
@@ -155,11 +171,30 @@ impl Tunnel {
             rng: SystemRandom::new(),
         });
 
-        let accept_shared = shared.clone();
+        self.stats.connections.store(0, Ordering::Relaxed);
+        self.stats.bytes_up.store(0, Ordering::Relaxed);
+        self.stats.bytes_down.store(0, Ordering::Relaxed);
+        self.stats.last_error.lock().await.clear();
+        self.stats.last_front.lock().await.clear();
+        let (shutdown, mut stop) = tokio::sync::oneshot::channel();
         let accept = tokio::spawn(async move {
-            while let Ok((stream, _)) = listener.accept().await {
-                let shared = accept_shared.clone();
-                tokio::spawn(async move {
+            let mut clients = tokio::task::JoinSet::new();
+            loop {
+                let result = tokio::select! {
+                    _ = &mut stop => break,
+                    _ = clients.join_next(), if !clients.is_empty() => continue,
+                    result = listener.accept() => result,
+                };
+                let (stream, _) = match result {
+                    Ok(client) => client,
+                    Err(error) => {
+                        *shared.stats.last_error.lock().await = format!("Ошибка приёма соединения: {error}");
+                        tokio::time::sleep(Duration::from_millis(250)).await;
+                        continue;
+                    }
+                };
+                let shared = shared.clone();
+                clients.spawn(async move {
                     let _ = stream.set_nodelay(true);
                     shared.stats.connections.fetch_add(1, Ordering::Relaxed);
                     shared.stats.active.fetch_add(1, Ordering::Relaxed);
@@ -169,6 +204,8 @@ impl Tunnel {
                     shared.stats.active.fetch_sub(1, Ordering::Relaxed);
                 });
             }
+            clients.shutdown().await;
+            shared.stats.active.store(0, Ordering::Relaxed);
         });
         let refresh = tokio::spawn(refresh_domains(self.balancer.clone()));
 
@@ -182,7 +219,9 @@ impl Tunnel {
             port,
             front,
             started_at: crate::ws_api::now_epoch_s(),
-            tasks: vec![accept, refresh],
+            shutdown,
+            accept,
+            refresh,
         });
         Ok(info)
     }
@@ -191,8 +230,10 @@ impl Tunnel {
         let mut guard = self.running.lock().await;
         match guard.take() {
             Some(running) => {
-                for task in running.tasks {
-                    task.abort();
+                running.refresh.abort();
+                let _ = running.shutdown.send(());
+                if let Err(error) = running.accept.await {
+                    *self.stats.last_error.lock().await = format!("Ошибка остановки прокси: {error}");
                 }
                 true
             }
@@ -281,6 +322,7 @@ async fn serve_client(mut client: TcpStream, shared: Arc<Shared>) -> Result<(), 
                 .await
                 .map_err(|error| format!("заголовок к Telegram не ушёл: {error}"))?;
             let splitter = split.then(|| MsgSplitter::new(hello.proto));
+            shared.stats.last_error.lock().await.clear();
             bridge::bridge_ws(client, reader, writer, ctx, splitter, shared.stats.clone()).await;
         }
         Upstream::Tcp { mut stream, label } => {
@@ -288,6 +330,7 @@ async fn serve_client(mut client: TcpStream, shared: Arc<Shared>) -> Result<(), 
             tokio::io::AsyncWriteExt::write_all(&mut stream, &relay_init)
                 .await
                 .map_err(|error| format!("заголовок к Telegram не ушёл: {error}"))?;
+            shared.stats.last_error.lock().await.clear();
             bridge::bridge_tcp(client, stream, ctx, shared.stats.clone()).await;
         }
     }
@@ -426,6 +469,26 @@ async fn try_direct(shared: &Shared, dc: i32, is_media: bool, is_test: bool, err
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn stop_closes_active_clients_before_restarting_on_same_port() {
+        let tunnel = Tunnel::new();
+        let secret = generate_secret();
+        let info = tunnel.start("127.0.0.1", 0, &secret, None).await.unwrap();
+        let mut client = TcpStream::connect((info.host.as_str(), info.port)).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while tunnel.stats.active.load(Ordering::Relaxed) == 0 {
+                tokio::task::yield_now().await;
+            }
+        }).await.unwrap();
+        assert!(tunnel.stop().await);
+        assert_eq!(tunnel.stats.active.load(Ordering::Relaxed), 0);
+        let mut byte = [0];
+        let read = tokio::time::timeout(Duration::from_secs(2), client.read(&mut byte)).await.unwrap();
+        assert!(matches!(read, Ok(0) | Err(_)));
+        tunnel.start(&info.host, info.port, &secret, None).await.unwrap();
+        assert!(tunnel.stop().await);
+    }
 
     #[test]
     fn secret_roundtrip_and_link() {

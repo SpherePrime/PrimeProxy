@@ -8,6 +8,7 @@ import {
   IconShieldCheck,
   IconUpload,
 } from "../Icons";
+import { ServiceBadge } from "../ServiceBadge";
 import { EmptyState } from "../ui/EmptyState";
 import { Notice } from "../ui/Notice";
 import { Panel } from "../ui/Panel";
@@ -53,7 +54,7 @@ function AutoSmartCard({
         </span>
         <div className="auto-smart__body">
           <div className="auto-smart__head">
-            <h3 className="auto-smart__title">Умный автоматический режим</h3>
+            <h3 className="auto-smart__title">Проверка доступности</h3>
             <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
               <button
                 type="button"
@@ -105,22 +106,22 @@ function AutoSmartCard({
             </div>
           </div>
           <p className="auto-smart__desc">
-            Движок автоматически проверяет блокировки при запуске, переключении режима и нажатии «Включить», а также контролирует доступность каждые {model.checkIntervalMinutes} мин. Для заблокированных сервисов подбирается лучший безопасный профиль из Топ-5 с наименьшим пингом и оптимальный чистый DNS, а работающие напрямую сайты пропускаются.
+            Каждые {model.checkIntervalMinutes} мин. проверяем сайты. Для недоступных подбираем профиль и DNS, остальные открываются напрямую.
           </p>
 
           <div className="auto-smart__stats">
             <span className="chip chip--accent chip--sm">
-              🛡 Защищено: {model.autoBlockedCount} заблокированных
+              Выбрано: {model.autoBlockedCount}
             </span>
             <span className="chip chip--mute chip--sm">
-              🌐 Напрямую: {model.autoDirectCount} сервисов
+              Напрямую: {model.autoDirectCount}
             </span>
             {model.excludeGames && (
               <span
                 className="chip chip--ok chip--sm"
                 title="Настройка «Не трогать игры» включена в Настройках"
               >
-                🛡 Игры исключены (Настройки)
+                Игры исключены
               </span>
             )}
             {model.warpFallbackTargets && model.warpFallbackTargets.length > 0 && (
@@ -129,49 +130,32 @@ function AutoSmartCard({
                 style={{ borderColor: "rgba(238, 133, 12, 0.4)", color: "#EE850C", background: "rgba(238, 133, 12, 0.12)" }}
                 title="Автоматический резервный туннель Cloudflare WARP (трафик + DoH DNS)"
               >
-                ⚡ WARP Резерв ({model.warpFallbackTargets.length}): {model.warpFallbackTargets.join(", ")}
+                Резерв WARP ({model.warpFallbackTargets.length}): {model.warpFallbackTargets.join(", ")}
               </span>
             )}
             <span className="chip chip--sm">
-              ⏱ Автопроверка: каждые {model.checkIntervalMinutes} мин · Следующая через {formatCountdown(model.nextCheckSeconds)}
+              Следующая проверка через {formatCountdown(model.nextCheckSeconds)}
             </span>
           </div>
 
           {model.autoNote && (
             <div className="auto-smart__note" role="status" aria-live="polite">
-              <Notice tone="ok">{model.autoNote}</Notice>
+              <Notice tone="hint">{model.autoNote}</Notice>
             </div>
           )}
 
           <div className="auto-smart__option">
             <div className="auto-smart__option-text">
               <span className="auto-smart__option-label">
-                Игровой фильтр (защита онлайн-игр)
+                Резервный туннель WARP
               </span>
               <span className="auto-smart__option-desc">
-                Полностью исключает онлайн-игры (Steam, Epic Games, Microsoft Store, Roblox, Valorant) и игровой трафик из обхода, сохраняя нулевой пинг и прямое соединение.
-              </span>
-            </div>
-            <Switch
-              on={model.excludeGames}
-              label="Игровой фильтр (защита онлайн-игр)"
-              onToggle={model.toggleExcludeGames}
-              disabled={model.busy || model.autoRunning}
-            />
-          </div>
-
-          <div className="auto-smart__option">
-            <div className="auto-smart__option-text">
-              <span className="auto-smart__option-label">
-                Авто-WARP (трафик + DNS) для непробиваемых сервисов
-              </span>
-              <span className="auto-smart__option-desc">
-                Если ни один DPI-конфиг не пробивает блокировку сервиса, автоматически включает Cloudflare WARP (warp+doh) точечно для него.
+                Если ни один профиль не подошёл, направлять трафик сервиса через Cloudflare WARP.
               </span>
             </div>
             <Switch
               on={model.autoWarpFallback}
-              label="Авто-WARP (трафик + DNS) для непробиваемых сервисов"
+              label="Резервный туннель WARP"
               onToggle={model.onToggleAutoWarpFallback}
               disabled={model.busy || model.autoRunning}
             />
@@ -189,7 +173,7 @@ function AutoSmartCard({
                 onClick={onOpenExclusions}
                 disabled={model.busy || model.autoRunning}
               >
-                <span>Выбрать из запущенных / сервисы</span>
+                <span>Изменить список</span>
               </button>
             </div>
 
@@ -235,13 +219,14 @@ function AutoSmartCard({
           {blockedTargets.length > 0 && (
             <div style={{ marginTop: 12, display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
               <span style={{ fontSize: 11.5, color: "var(--text-mute)", marginRight: 4 }}>
-                Активная защита:
+                Выбранные сервисы:
               </span>
               {blockedTargets.map((group) => {
                 const activeItem = model.getTop5(group.target, group.presets)[0];
                 return (
-                  <span key={group.target} className="chip chip--sm chip--ok" title={`Лучший профиль: ${activeItem?.name || "Авто"}`}>
-                    {group.target} {activeItem?.latencyMs ? `⚡ ${activeItem.latencyMs} мс` : ""}
+                  <span key={group.target} className="chip chip--sm" title={`Лучший профиль: ${activeItem?.name || "Авто"}`}>
+                    <ServiceBadge name={group.target} size={20} />
+                    {group.target} {activeItem?.latencyMs ? `· ${activeItem.latencyMs} мс` : ""}
                   </span>
                 );
               })}
@@ -436,12 +421,7 @@ export function ProfilesPanel({ model }: { model: BypassModel }) {
 
   return (
     <Panel
-      title="Что обходить и разблокировать"
-      note={
-        model.effectiveMode === "auto"
-          ? "Умный авто-режим: периодический мониторинг доступности, автоматический выбор лучшего профиля и чистый DNS для заблокированных ресурсов."
-          : "Выборочный режим: точечный ручной выбор сервисов и профилей, остальной трафик идёт напрямую без задержек."
-      }
+      title="Профили обхода"
       meta={
         <div className="profiles-panel__controls">
           <Segmented<ProfileMode>
@@ -449,21 +429,23 @@ export function ProfilesPanel({ model }: { model: BypassModel }) {
             value={model.effectiveMode}
             onChange={model.chooseProfileMode}
             options={[
-              { value: "auto", label: "Авто-подбор (Умный)" },
+              { value: "auto", label: "Автоподбор", disabled: model.running || model.autoRunning || model.busy },
               {
                 value: "profiles",
                 label: `Выборочно ${model.enabledTargets.length > 0 ? `(${model.enabledTargets.length})` : ""}`.trim(),
-                disabled: model.running,
+                disabled: model.running || model.autoRunning || model.busy,
               },
             ]}
           />
           <button
             type="button"
             className={`btn-game-filter ${model.excludeGames ? "is-active" : ""}`}
+            disabled={model.busy || model.autoRunning}
+            aria-pressed={model.excludeGames}
             onClick={model.toggleExcludeGames}
             title={
               model.excludeGames
-                ? "Игровой фильтр активен: игры (Steam, Epic Games, Microsoft Store и др.) и игровой трафик полностью идут напрямую без задержек"
+                ? "Исключать игровые сервисы и профили с игровыми портами"
                 : "Включить игровой фильтр: полностью исключить игры (Steam, Epic Games, Microsoft Store) и игровой трафик из обхода"
             }
           >
@@ -478,7 +460,7 @@ export function ProfilesPanel({ model }: { model: BypassModel }) {
     >
       {model.effectiveMode !== "auto" && model.autoNote && (
         <div className="notices">
-          <Notice tone="ok">{model.autoNote}</Notice>
+          <Notice tone="hint">{model.autoNote}</Notice>
         </div>
       )}
 

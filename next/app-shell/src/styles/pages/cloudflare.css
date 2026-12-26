@@ -1,10 +1,14 @@
-.warp-hero {
-  margin-bottom: 24px;
+.warp-mode-card__tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: auto;
+  padding-top: 12px;
 }
 
 .warp-modes {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
   margin-top: 14px;
 }
@@ -34,6 +38,9 @@
 }
 
 .warp-mode-card__head {
+  width: 100%;
+  flex-wrap: wrap;
+  gap: 6px;
   display: flex;
   align-items: center;
   justify-content: space-between;

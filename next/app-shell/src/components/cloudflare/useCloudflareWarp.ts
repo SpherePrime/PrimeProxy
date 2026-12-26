@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { queryDns } from "../../api";
+import { fetchWarpTunnelStatus, queryDns, startWarpTunnel, stopWarpTunnel } from "../../api";
 import { readExcludeGames, saveExcludeGames } from "../bypass/presetCatalog";
 import { getApiBase, settingsBridge, WarpMode, WarpStatus } from "../../electronBridge";
 
@@ -127,6 +127,23 @@ function readSavedEndpoint(): string {
   return "auto";
 }
 
+export async function toggleSavedWarp(autostart = false) {
+  const current = await fetchWarpTunnelStatus();
+  if (!current.ok) throw new Error(current.error || "Не удалось получить состояние WARP.");
+  if (current.running) {
+    if (!autostart) {
+      await stopWarpTunnel();
+    }
+    return;
+  }
+  const endpoint = readSavedEndpoint();
+  const result = await startWarpTunnel({
+    mode: readSavedMode(), domains: readSavedSplitDomains(), proxy_port: 40000,
+    endpoint: endpoint === "auto" ? undefined : endpoint, game_filter: readExcludeGames(),
+  });
+  if (!result.ok || !result.running) throw new Error(result.error || result.last_error || "Туннель не запустился.");
+}
+
 export function useCloudflareWarp() {
   const [awgTunnel, setAwgTunnel] = useState<WarpTunnelStatus | null>(null);
   const [awgBusy, setAwgBusy] = useState(false);
@@ -149,6 +166,7 @@ export function useCloudflareWarp() {
   const [generatedConfig, setGeneratedConfig] = useState<WarpGeneratedConfig | null>(null);
 
   const connectTimestampRef = useRef<number | null>(null);
+  const statusRevision = useRef(0);
 
   const fetchRustTrace = useCallback(async (proxyPort?: number) => {
     const controller = new AbortController();
@@ -185,15 +203,20 @@ export function useCloudflareWarp() {
   }, []);
 
   const refreshAwgTunnel = useCallback(async () => {
+    const revision = ++statusRevision.current;
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 2500);
     try {
       const response = await fetch(`${PRIMECORE_BASE}/api/warp/tunnel/status`, {
         signal: controller.signal,
       });
-      if (!response.ok) return null;
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const data = (await response.json()) as WarpTunnelStatus;
+      if (revision !== statusRevision.current) return null;
+      if (data.ok === false) throw new Error(data.error || "Статус туннеля недоступен.");
       setAwgTunnel(data);
+      if (data.running && data.mode) setAwgModeState(data.mode);
+      if (!data.running && connectTimestampRef.current) setNotice(null);
       if (data.trace) {
         setAwgTrace(data.trace);
       } else if (data.ip || data.colo || data.warp) {
@@ -215,6 +238,10 @@ export function useCloudflareWarp() {
       }
       return data;
     } catch {
+      if (revision !== statusRevision.current) return null;
+      setAwgTunnel(null);
+      setAwgTrace(null);
+      setNotice(null);
       return null;
     } finally {
       clearTimeout(timeout);
@@ -266,7 +293,9 @@ export function useCloudflareWarp() {
         }
 
         connectTimestampRef.current = Date.now();
-        await refreshAwgTunnel();
+        const confirmed = await refreshAwgTunnel();
+        if (!confirmed) return;
+        if (!confirmed.running) throw new Error(confirmed.last_error || "Туннель завершился сразу после запуска.");
         void fetchRustTrace(40000);
 
         const epLabel = data?.endpoint || endpointVal || "Cloudflare";
@@ -297,29 +326,19 @@ export function useCloudflareWarp() {
     setAwgBusy(true);
     setError(null);
     setNotice(null);
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 10000);
     try {
-      const response = await fetch(`${PRIMECORE_BASE}/api/warp/tunnel/stop`, {
-        method: "POST",
-        signal: controller.signal,
-      });
-      if (!response.ok) {
-        throw new Error(`сервер ответил HTTP ${response.status}`);
-      }
-      await refreshAwgTunnel();
-      setAwgTrace(null);
-      connectTimestampRef.current = null;
-      setUptimeSeconds(0);
+      await stopWarpTunnel();
+      const confirmed = await refreshAwgTunnel();
+      if (!confirmed) return;
+      if (confirmed.running) throw new Error("Туннель всё ещё работает.");
       setNotice("Встроенный Cloudflare WARP отключён.");
     } catch (e) {
       const msg =
-        (e as Error).name === "AbortError"
+        (e as Error).name === "TimeoutError"
           ? "превышен таймаут остановки"
           : (e as Error).message;
       setError(`Не удалось остановить встроенный туннель WARP: ${msg}`);
     } finally {
-      clearTimeout(timeout);
       setAwgBusy(false);
     }
   }, [refreshAwgTunnel]);
@@ -488,14 +507,18 @@ export function useCloudflareWarp() {
   }, []);
 
   useEffect(() => {
+    if (awgBusy) return;
     void refreshAwgTunnel();
     void probeLatency();
     const timer = setInterval(() => {
       void refreshAwgTunnel();
       void probeLatency();
     }, 4000);
-    return () => clearInterval(timer);
-  }, [refreshAwgTunnel, probeLatency]);
+    return () => {
+      statusRevision.current++;
+      clearInterval(timer);
+    };
+  }, [awgBusy, refreshAwgTunnel, probeLatency]);
 
   useEffect(() => {
     if (!awgTunnel?.running) return;
@@ -549,8 +572,8 @@ export function useCloudflareWarp() {
     status,
     loading,
     busy: awgBusy,
-    error,
-    notice,
+    error: error || (!loading && !awgTunnel ? "Не удалось получить состояние WARP. Проверяю связь с ядром…" : awgTunnel?.last_error),
+    notice: !error && awgTunnel && !awgTunnel.last_error ? notice : null,
     latencyMs: awgTrace?.latency_ms ?? dnsLatencyMs,
     uptimeSeconds,
     splitDomains,

@@ -1,3 +1,4 @@
+import { elevationBridge } from "../../electronBridge";
 import { Notice } from "../ui/Notice";
 import { BypassHero } from "./BypassHero";
 import { EngineLog } from "./EngineLog";
@@ -14,8 +15,8 @@ export function BypassPage({ visible, startRequested, onConsumed }: { visible: b
     <div className="page">
       <div className="notices">
         {model.error && <Notice tone="error">{model.error}</Notice>}
-        {model.pollError && <Notice tone="error">Ядро не отвечает: {model.pollError}</Notice>}
-        {model.status && !model.status.root && !model.running && (
+        {model.pollError && <Notice tone="error">{model.pollError}</Notice>}
+        {model.status && !model.status.root && !model.running && !elevationBridge()?.restricted && !model.error && (
           <Notice tone="hint">
             {model.isWindows
               ? "При включении Windows спросит права администратора — они нужны драйверу WinDivert."

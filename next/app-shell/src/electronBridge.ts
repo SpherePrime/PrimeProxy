@@ -5,8 +5,12 @@ export interface ElevationResult {
 }
 
 interface ElevationBridge {
+  restricted: boolean;
   request: (options?: { autostart?: boolean }) => Promise<ElevationResult>;
   takeAutostart: () => Promise<boolean>;
+  onToggleWarp: (callback: () => void) => () => void;
+  showFailure: () => void;
+  refreshTray: () => void;
   onStartBypass: (callback: () => void) => () => void;
 }
 

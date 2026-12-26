@@ -1,5 +1,5 @@
 const { app, BrowserWindow, dialog, ipcMain, shell } = require("electron");
-const { execFile, execFileSync, spawn } = require("child_process");
+const { execFile, spawn } = require("child_process");
 const path = require("path");
 let fs;
 try {
@@ -53,6 +53,7 @@ async function createShortcut(linkPath, target, workingDir) {
   }
 
   const script = [
+    "$ErrorActionPreference = 'Stop'",
     "$shell = New-Object -ComObject WScript.Shell",
     "$link = $shell.CreateShortcut($env:PB_LINK)",
     "$link.TargetPath = $env:PB_TARGET",
@@ -60,11 +61,6 @@ async function createShortcut(linkPath, target, workingDir) {
     "$link.IconLocation = \"$env:PB_ICON,0\"",
     "$link.Description = 'PrimeBypass'",
     "$link.Save()",
-    "try {",
-    "  $bytes = [System.IO.File]::ReadAllBytes($env:PB_LINK)",
-    "  $bytes[0x15] = $bytes[0x15] -bor 0x20", // Флаг запуска от Администратора
-    "  [System.IO.File]::WriteAllBytes($env:PB_LINK, $bytes)",
-    "} catch {}",
     "try {",
     "  $sh = Add-Type -MemberDefinition '[DllImport(\"shell32.dll\")] public static extern void SHChangeNotify(int wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2);' -Name 'ShellIconCache' -Namespace 'Win32' -PassThru",
     "  $sh::SHChangeNotify(0x08000000, 0, [IntPtr]::Zero, [IntPtr]::Zero)", // SHCNE_ASSOCCHANGED: сброс кэша иконок Windows
@@ -312,20 +308,7 @@ function launchInstalled(exe) {
   delete env.PORTABLE_EXECUTABLE_DIR;
   delete env.PORTABLE_EXECUTABLE_APP_FILENAME;
   delete env.PB_INSTALLER_SOURCE;
-  const targetDir = path.dirname(exe);
-  const script = [
-    "$ErrorActionPreference = 'Stop'",
-    `$start = @{ FilePath = '${exe.replace(/'/g, "''")}'; WorkingDirectory = '${targetDir.replace(/'/g, "''")}'; Verb = 'RunAs' }`,
-    "Start-Process @start",
-  ].join("; ");
-  try {
-    execFileSync(POWERSHELL, ["-NoProfile", "-NonInteractive", "-Command", script], {
-      stdio: "ignore",
-      windowsHide: true,
-    });
-  } catch (_) {
-    spawn(exe, [], { detached: true, stdio: "ignore", cwd: targetDir, env }).unref();
-  }
+  return spawn(exe, ["--pb-run"], { detached: true, stdio: "ignore", cwd: path.dirname(exe), env });
 }
 
 async function uninstall(window, options) {
@@ -359,7 +342,8 @@ async function uninstall(window, options) {
   return { dir: installDir };
 }
 
-function openInstallerWindow(mode) {
+async function openInstallerWindow(mode, devUrl) {
+  let installedExe;
   const appIconPath = path.join(__dirname, "..", "build", "icon.ico");
   const window = new BrowserWindow({
     width: 820,
@@ -395,7 +379,9 @@ function openInstallerWindow(mode) {
   });
   ipcMain.handle("installer:install", async (_event, options) => {
     try {
-      return { ok: true, ...(await install(window, options)) };
+      const result = await install(window, options);
+      installedExe = result.exe;
+      return { ok: true, ...result };
     } catch (error) {
       return { ok: false, error: error.message };
     }
@@ -407,9 +393,18 @@ function openInstallerWindow(mode) {
       return { ok: false, error: error.message };
     }
   });
-  ipcMain.on("installer:launch", (_event, exe) => {
-    launchInstalled(exe);
-    app.quit();
+  ipcMain.on("installer:launch", () => {
+    if (!installedExe) return;
+    try {
+      const child = launchInstalled(installedExe);
+      child.once("error", (error) => dialog.showErrorBox("Не удалось запустить PrimeBypass", error.message));
+      child.once("spawn", () => {
+        child.unref();
+        app.quit();
+      });
+    } catch (error) {
+      dialog.showErrorBox("Не удалось запустить PrimeBypass", error.message);
+    }
   });
   ipcMain.on("installer:close", () => app.quit());
   ipcMain.on("installer:minimize", () => window.minimize());
@@ -422,16 +417,15 @@ function openInstallerWindow(mode) {
     if (!window.isDestroyed() && !window.isVisible()) window.show();
   }, 1000);
 
-  window.webContents.on("did-fail-load", (_e, code, desc) => {
-    console.error("installer did-fail-load:", code, desc);
-  });
   window.webContents.on("render-process-gone", (_e, details) => {
-    console.error("installer render-process-gone:", details);
+    if (!app.isQuitting && details.reason !== "clean-exit") {
+      dialog.showErrorBox("Ошибка установщика", `Окно установщика завершило работу: ${details.reason}.`);
+      app.quit();
+    }
   });
 
-  const devUrl = process.env.VITE_URL;
-  if (devUrl) window.loadURL(`${devUrl.replace(/\/$/, "")}/installer.html`);
-  else window.loadFile(path.join(__dirname, "..", "dist", "installer.html"));
+  if (devUrl) await window.loadURL(new URL("/installer.html", devUrl).href);
+  else await window.loadFile(path.join(__dirname, "..", "dist", "installer.html"));
   return window;
 }
 

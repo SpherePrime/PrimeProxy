@@ -23,7 +23,7 @@ interface InstallerApi {
   pickDir: (current: string) => Promise<string | null>;
   install: (options: { dir: string; desktop: boolean }) => Promise<ActionResult>;
   uninstall: (options: { removeData: boolean }) => Promise<ActionResult>;
-  launch: (exe: string) => void;
+  launch: () => void;
   close: () => void;
   minimize: () => void;
   openFolder: (dir: string) => void;
