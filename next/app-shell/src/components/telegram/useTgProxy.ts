@@ -1,11 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useWindowVisible } from "../../hooks/useWindowVisible";
 import { filesBridge } from "../../electronBridge";
-import { fetchTgNetworks, fetchTgProxy, fetchTgWorker, startTgProxy, stopTgProxy, TgNetwork, TgProxyStatus, TgWorkerData } from "../../api";
+import { fetchTgNetworks, fetchTgProxy, fetchTgWorker, saveTgSecret, startTgProxy, stopTgProxy, TgNetwork, TgProxyStatus, TgWorkerData } from "../../api";
 
 export const DEFAULT_HOST = "127.0.0.1";
 const DEFAULT_PORT = 1443;
 const POLL_MS = 2000;
+const LAN_PREFS = "primebypass_telegram_lan";
+
+function readLanPrefs(): { share?: boolean; selectedIp?: string; phoneIp?: string } {
+  try { return JSON.parse(localStorage.getItem(LAN_PREFS) || "null") ?? {}; }
+  catch { return {}; }
+}
 
 export function bytesLabel(value: number): string {
   if (value >= 1024 * 1024) return `${(value / (1024 * 1024)).toFixed(1)} МБ`;
@@ -36,11 +42,12 @@ export function useTgProxy() {
   const initialized = useRef(false);
   const [status, setStatus] = useState<TgProxyStatus | null>(null);
   const [host, setHost] = useState(DEFAULT_HOST);
-  const [share, setShare] = useState(false);
+  const [prefs] = useState(readLanPrefs);
+  const [share, setShare] = useState(prefs.share === true);
   const [networks, setNetworks] = useState<TgNetwork[] | null>(null);
   const [networkError, setNetworkError] = useState("");
-  const [selectedIp, setSelectedIp] = useState("");
-  const [phoneIp, setPhoneIp] = useState("");
+  const [selectedIp, setSelectedIp] = useState(prefs.selectedIp || "");
+  const [phoneIp, setPhoneIp] = useState(prefs.phoneIp || "");
   const [port, setPort] = useState(String(DEFAULT_PORT));
   const [domain, setDomain] = useState("");
   const [busy, setBusy] = useState(false);
@@ -66,9 +73,11 @@ export function useTgProxy() {
       setStatus(data);
       if (data.running) {
         setHost(data.lan ? DEFAULT_HOST : data.host);
-        setShare(Boolean(data.lan));
-        setPhoneIp(data.lan?.phone_ip || "");
-        setSelectedIp(data.lan?.ip || "");
+        if (data.lan) {
+          setShare(true);
+          setPhoneIp(data.lan.phone_ip || "");
+          setSelectedIp(data.lan.ip);
+        }
         setPort(String(data.port));
         setDomain(data.domain || "");
       }
@@ -136,10 +145,13 @@ export function useTgProxy() {
     };
   }, [share, running, visible]);
 
+  useEffect(() => {
+    try { localStorage.setItem(LAN_PREFS, JSON.stringify({ share, selectedIp, phoneIp })); }
+    catch (error) { setError(`Не удалось сохранить настройки телефона: ${(error as Error).message}`); }
+  }, [share, selectedIp, phoneIp]);
+
   function toggleShare() {
     setShare(!share);
-    setSelectedIp("");
-    setPhoneIp("");
     setNetworkError("");
     setError("");
     setNotice("");
@@ -195,6 +207,21 @@ export function useTgProxy() {
       setBusy(false);
     }
     if (open) await openTelegram(link);
+  }
+
+  async function changeSecret(secret?: string) {
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      await saveTgSecret(secret);
+      await load();
+      setNotice("Секрет обновлён. После запуска добавьте прокси заново по свежему QR-коду или ссылке.");
+      return true;
+    } catch (error) {
+      setError((error as Error).message);
+      return false;
+    } finally { setBusy(false); }
   }
 
   async function disconnect() {
@@ -260,6 +287,7 @@ export function useTgProxy() {
     worker,
     connect,
     disconnect,
+    changeSecret,
     copy,
     loadWorker,
   };

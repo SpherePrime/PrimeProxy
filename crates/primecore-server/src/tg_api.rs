@@ -271,6 +271,35 @@ pub async fn proxy_start(
 }
 
 #[derive(Deserialize)]
+pub struct SecretRequest {
+    secret: Option<String>,
+}
+
+pub async fn proxy_secret(State(state): State<TgState>, Json(body): Json<SecretRequest>) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let mut cached = state.config.lock().await;
+    if state.tunnel.running().await.is_some() {
+        return Err(ws_error(StatusCode::CONFLICT, "Остановите прокси перед сменой секрета.".into()));
+    }
+    let secret = match body.secret {
+        None => generate_secret(),
+        Some(value) => {
+            let value = value.trim().to_ascii_lowercase();
+            let raw = if value.len() == 34 { value.strip_prefix("dd").unwrap_or(&value) } else { &value };
+            if parse_secret(raw).is_none() {
+                return Err(ws_error(StatusCode::BAD_REQUEST, "Нужны 32 шестнадцатеричных символа, можно с префиксом dd.".into()));
+            }
+            raw.to_owned()
+        }
+    };
+    let (mut config, _) = ensure_config(&state.state_dir)?;
+    config.secret = secret;
+    config.saved_at = now_epoch_s();
+    save_config(&config_path(&state.state_dir), &config).map_err(|error| ws_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    *cached = Some(config);
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
 pub struct FirewallRequest {
     enabled: bool,
 }
@@ -433,6 +462,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn secret_can_be_saved_rotated_and_reloaded() {
+        let dir = tmpdir("secret");
+        let app = router(&dir);
+        let route = "/api/tg/proxy/secret";
+        let (bad, _) = post_json(app.clone(), route, r#"{"secret":"invalid"}"#).await;
+        assert_eq!(bad, StatusCode::BAD_REQUEST);
+        let (ok, _) = post_json(app.clone(), route, r#"{"secret":"DD00112233445566778899AABBCCDDEEFF"}"#).await;
+        assert_eq!(ok, StatusCode::OK);
+        let (_, saved) = get(router(&dir), "/api/tg/proxy").await;
+        assert!(saved["link"].as_str().unwrap().ends_with("dd00112233445566778899aabbccddeeff"));
+        let (ok, _) = post_json(app.clone(), route, "{}").await;
+        assert_eq!(ok, StatusCode::OK);
+        let (_, rotated) = get(app, "/api/tg/proxy").await;
+        assert_ne!(saved["link"], rotated["link"]);
+    }
+
+    #[tokio::test]
     async fn link_is_stable_mtproto_link_before_start() {
         let dir = tmpdir("empty");
         let (_, first) = get(router(&dir), "/api/tg/proxy").await;
@@ -477,7 +523,11 @@ mod tests {
         let link = answer["link"].as_str().unwrap_or_default();
         assert!(link.starts_with("tg://proxy?"), "{link}");
 
+        let old_link = answer["link"].clone();
+        let (rotation, _) = post_json(app.clone(), "/api/tg/proxy/secret", "{}").await;
+        assert_eq!(rotation, StatusCode::CONFLICT);
         let (_, answer) = get(app.clone(), "/api/tg/proxy").await;
+        assert_eq!(answer["link"], old_link);
         assert_eq!(answer["configured"], true);
         assert_eq!(answer["running"], true);
 

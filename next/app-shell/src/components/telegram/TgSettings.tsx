@@ -1,9 +1,11 @@
+import { useState } from "react";
 import { IconChevronDown, IconCopy, IconServer } from "../Icons";
 import { HelpTip } from "../HelpTip";
 import { Panel } from "../ui/Panel";
 import { DEFAULT_HOST, TgModel } from "./useTgProxy";
 
 export function TgSettings({ model }: { model: TgModel }) {
+  const [secret, setSecret] = useState("");
   const locked = !model.status || model.busy || model.running;
 
   return (
@@ -52,6 +54,21 @@ export function TgSettings({ model }: { model: TgModel }) {
           />
         </label>
       </div>
+
+      <details className="details tg-worker">
+        <summary>Сменить секрет MTProto</summary>
+        <div className="details__body">
+          <p className="hint">Смена секрета отключит старые ссылки. Добавьте прокси заново на каждом устройстве.</p>
+          <label className="field">
+            <span className="field__label">Новый секрет · 32 HEX-символа, допускается префикс dd</span>
+            <input className="input input--mono" type="password" autoComplete="off" maxLength={34} value={secret} disabled={locked} onChange={event => setSecret(event.target.value)} />
+          </label>
+          <div className="row">
+            <button type="button" className="btn btn--outline btn--sm" disabled={locked || !secret.trim()} onClick={async () => { if (await model.changeSecret(secret)) setSecret(""); }}>Сохранить секрет</button>
+            <button type="button" className="btn btn--outline btn--sm" disabled={locked} onClick={async () => { if (await model.changeSecret()) setSecret(""); }}>Создать новый секрет</button>
+          </div>
+        </div>
+      </details>
 
       <div className="panel__section">
         <div className="row row--center">

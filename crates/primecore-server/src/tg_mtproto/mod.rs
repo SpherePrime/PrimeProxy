@@ -21,6 +21,7 @@ use splitter::MsgSplitter;
 use ws_conn::{connect, TlsConfigs, WsReader, WsTarget, WsWriter};
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+const PHONE_REPLY_TIMEOUT: Duration = Duration::from_secs(8);
 const DIRECT_TIMEOUT: Duration = Duration::from_secs(6);
 const CF_TIMEOUT: Duration = Duration::from_secs(8);
 const CF_ATTEMPTS: usize = 6;
@@ -38,6 +39,7 @@ pub enum PhoneStage {
     Routing,
     Forwarding,
     Unavailable,
+    NoReply,
     Disconnected,
 }
 
@@ -460,7 +462,13 @@ async fn serve_client(mut client: TcpStream, shared: Arc<Shared>, phone: Option<
         shared.stats.phone_stage(ip, PhoneStage::Routing).await;
     }
     let result = async {
-        let upstream = open_upstream(&shared, dc, hello.is_media, is_test).await?;
+        let route = open_upstream(&shared, dc, hello.is_media, is_test);
+        let upstream = if phone.is_some() {
+            tokio::time::timeout(PHONE_REPLY_TIMEOUT, route).await
+                .map_err(|_| "Истекло время поиска маршрута до Telegram".to_owned())??
+        } else {
+            route.await?
+        };
         let replied = match upstream {
             Upstream::Ws { reader, writer, label, split } => {
                 *shared.stats.last_front.lock().await = label;
@@ -481,7 +489,11 @@ async fn serve_client(mut client: TcpStream, shared: Arc<Shared>, phone: Option<
         Ok(replied)
     }.await;
     if let Some(ip) = phone {
-        let stage = if matches!(result, Ok(true)) { PhoneStage::Disconnected } else { PhoneStage::Unavailable };
+        let stage = match result {
+            Ok(true) => PhoneStage::Disconnected,
+            Ok(false) => PhoneStage::NoReply,
+            Err(_) => PhoneStage::Unavailable,
+        };
         shared.stats.phone_stage(ip, stage).await;
     }
     result.map(|_| ())
@@ -512,6 +524,22 @@ async fn open_upstream(shared: &Shared, dc: i32, is_media: bool, is_test: bool) 
 }
 
 async fn try_backup(shared: &Shared, dc: i32, is_media: bool, is_test: bool) -> Result<Upstream, String> {
+    let ws = try_backup_ws(shared, dc, is_media, is_test);
+    let tcp = try_backup_tcp(dc, is_media, is_test);
+    tokio::pin!(ws, tcp);
+    tokio::select! {
+        result = &mut ws => match result {
+            Ok(route) => Ok(route),
+            Err(ws_error) => tcp.await.map_err(|tcp_error| format!("{ws_error}; {tcp_error}")),
+        },
+        result = &mut tcp => match result {
+            Ok(route) => Ok(route),
+            Err(tcp_error) => ws.await.map_err(|ws_error| format!("{ws_error}; {tcp_error}")),
+        },
+    }
+}
+
+async fn try_backup_ws(shared: &Shared, dc: i32, is_media: bool, is_test: bool) -> Result<Upstream, String> {
     let mut errors: Vec<String> = Vec::new();
     let media = if is_media { " media" } else { "" };
 
@@ -570,24 +598,21 @@ async fn try_backup(shared: &Shared, dc: i32, is_media: bool, is_test: bool) -> 
         }
     }
 
-    if let Some(dst) = fallback_ip(dc, is_test) {
-        match tokio::time::timeout(Duration::from_secs(3), TcpStream::connect((dst, 443))).await {
-            Ok(Ok(stream)) => {
-                let _ = stream.set_nodelay(true);
-                return Ok(Upstream::Tcp {
-                    stream,
-                    label: format!("DC{dc}{media} · TCP {dst}"),
-                });
-            }
-            Ok(Err(error)) => errors.push(format!("TCP {dst}: {error}")),
-            Err(_) => errors.push(format!("TCP {dst}: таймаут")),
-        }
-    }
+    Err(format!("DC{dc}{media}: WebSocket недоступен ({})",
+        errors.last().map(String::as_str).unwrap_or("нет маршрутов")))
+}
 
-    Err(format!(
-        "DC{dc}{media}: ни один маршрут не ответил ({})",
-        errors.last().cloned().unwrap_or_else(|| "нет маршрутов".to_string())
-    ))
+async fn try_backup_tcp(dc: i32, is_media: bool, is_test: bool) -> Result<Upstream, String> {
+    let media = if is_media { " media" } else { "" };
+    let dst = fallback_ip(dc, is_test).ok_or_else(|| format!("Нет адреса TCP для DC{dc}{media}"))?;
+    match tokio::time::timeout(Duration::from_secs(3), TcpStream::connect((dst, 443))).await {
+        Ok(Ok(stream)) => {
+            let _ = stream.set_nodelay(true);
+            Ok(Upstream::Tcp { stream, label: format!("DC{dc}{media} · TCP {dst}") })
+        }
+        Ok(Err(error)) => Err(format!("TCP {dst}: {error}")),
+        Err(_) => Err(format!("TCP {dst}: таймаут")),
+    }
 }
 
 async fn try_direct(shared: &Shared, dc: i32, is_media: bool, is_test: bool) -> Option<Upstream> {

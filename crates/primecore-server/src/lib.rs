@@ -661,6 +661,7 @@ pub(crate) fn router(app: App) -> Router {
         .route("/api/tg/proxy/networks", get(tg_api::networks))
         .route("/api/tg/proxy/start", post(tg_api::proxy_start))
         .route("/api/tg/proxy/stop", post(tg_api::proxy_stop))
+        .route("/api/tg/proxy/secret", post(tg_api::proxy_secret))
         .route("/api/tg/proxy/firewall", post(tg_api::firewall))
         .route("/api/tg/proxy/worker", get(tg_api::proxy_worker))
         .route("/api/ws/presets", get(ws_api::presets))
@@ -703,7 +704,7 @@ fn session_router(token: Option<String>) -> Router {
             || request.method() == axum::http::Method::OPTIONS
             || match &token {
                 Some(token) => request.headers().get("x-prime-session").is_some_and(|v| v.as_bytes() == token.as_bytes()),
-                None => request.uri().path() != "/api/tg/proxy/firewall",
+                None => !matches!(request.uri().path(), "/api/tg/proxy/firewall" | "/api/tg/proxy/secret"),
             };
         async move {
             use axum::response::IntoResponse;

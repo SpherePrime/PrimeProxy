@@ -455,7 +455,7 @@ export async function fetchTgNetworks(): Promise<TgNetwork[]> {
 
 export interface TgProxyStatus {
   lan: TgNetwork | null;
-  phone: [string, "rejected" | "check" | "incomplete" | "invalid" | "routing" | "unavailable" | "disconnected"] | null;
+  phone: [string, "rejected" | "check" | "incomplete" | "invalid" | "routing" | "unavailable" | "no_reply" | "disconnected"] | null;
   phone_active: number;
   devices?: { ip: string; last_stage: NonNullable<TgProxyStatus["phone"]>[1] | "forwarding"; forwarding_connections: number }[];
   firewall_available?: boolean;
@@ -501,6 +501,15 @@ export async function startTgProxy(
   const data = await response.json();
   if (!data.ok || !data.running) throw new Error(data.error || "Прокси Telegram не запустился.");
   return data;
+}
+
+export async function saveTgSecret(secret?: string): Promise<void> {
+  await request("/api/tg/proxy/secret", {
+    method: "POST",
+    signal: AbortSignal.timeout(5000),
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ secret }),
+  });
 }
 
 export async function setTgFirewall(enabled: boolean): Promise<void> {

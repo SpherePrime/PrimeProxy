@@ -12,7 +12,8 @@ const stages = {
   incomplete: "Порт доступен, но устройство не завершило подключение. Повторите попытку в Telegram.",
   invalid: "Не удалось распознать MTProto. Удалите старый прокси в Telegram и отсканируйте новый код.",
   routing: "MTProto распознан. Ждём ответа Telegram…",
-  unavailable: "До ПК запрос дошёл, но ответа Telegram нет. Проверьте подключение через Telegram Desktop.",
+  unavailable: "MTProto распознан, но прокси не смог открыть маршрут до Telegram.",
+  no_reply: "Маршрут до Telegram открыт, но данные на телефон не пришли. Проверьте подключение через Telegram Desktop.",
   disconnected: "Данные Telegram передавались. Соединение закрыто.",
 };
 
@@ -65,7 +66,7 @@ export function PhoneAccess({ model }: { model: TgModel }) {
     catch (error) { setFirewallError((error as Error).message); }
     finally { setFirewallPending(false); }
   }
-  const warning = event && ["rejected", "invalid", "unavailable", "incomplete"].includes(event[1]);
+  const warning = event && ["rejected", "invalid", "unavailable", "no_reply", "incomplete"].includes(event[1]);
   return (
     <section className="panel tg-phone">
       <div className="tg-phone__head">
@@ -74,7 +75,7 @@ export function PhoneAccess({ model }: { model: TgModel }) {
           <h2 className="panel__title">Доступ с телефона</h2>
           <p className="panel__note">{network ? `${network.name} · ${network.ip}:${status.port}${network.phone_ip ? ` · Допущен также ${network.phone_ip}` : ""}` : running ? "Остановите прокси, чтобы включить доступ по локальной сети." : "Телефон — по Wi-Fi, компьютер — по кабелю или Wi-Fi того же роутера."}</p>
         </div>
-        <Switch label="Доступ с телефона" on={share} disabled={!status || running || model.busy} onToggle={model.toggleShare} />
+        <Switch label="Доступ с телефона" on={running ? Boolean(network) : share} disabled={!status || running || model.busy} onToggle={model.toggleShare} />
       </div>
       {share && !running && status && <div className="tg-phone__setup">
         {!networks ? <p role="status">Ищу сетевые адреса…</p> : !networks.length ? (

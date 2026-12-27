@@ -64,7 +64,13 @@ pub async fn bridge_ws(
 
     let mut replied = false;
     let downstream = async {
-        while let Ok(Some(data)) = reader.recv().await {
+        loop {
+            let data = if phone.is_some() && !replied {
+                tokio::time::timeout(super::PHONE_REPLY_TIMEOUT, reader.recv()).await.ok().and_then(Result::ok).flatten()
+            } else {
+                reader.recv().await.ok().flatten()
+            };
+            let Some(data) = data else { break };
             stats.bytes_down.fetch_add(data.len() as u64, Ordering::Relaxed);
             let plain = tg_dec.update(&data);
             let cipher = clt_enc.update(&plain);
@@ -121,7 +127,13 @@ pub async fn bridge_tcp(client: TcpStream, remote: TcpStream, ctx: CryptoCtx, st
     let mut replied = false;
     let downstream = async {
         let mut buffer = vec![0_u8; READ_CHUNK];
-        while let Ok(read) = remote_read.read(&mut buffer).await {
+        loop {
+            let read = if phone.is_some() && !replied {
+                tokio::time::timeout(super::PHONE_REPLY_TIMEOUT, remote_read.read(&mut buffer)).await.ok().and_then(Result::ok)
+            } else {
+                remote_read.read(&mut buffer).await.ok()
+            };
+            let Some(read) = read else { break };
             if read == 0 {
                 break;
             }
