@@ -18,7 +18,8 @@ pub async fn bridge_ws(
     ctx: CryptoCtx,
     mut splitter: Option<MsgSplitter>,
     stats: Arc<TunnelStats>,
-) {
+    phone: bool,
+) -> bool {
     let (mut client_read, mut client_write) = client.into_split();
     let CryptoCtx {
         mut clt_dec,
@@ -61,13 +62,18 @@ pub async fn bridge_ws(
         }
     };
 
-    let downstream = async move {
+    let mut replied = false;
+    let downstream = async {
         while let Ok(Some(data)) = reader.recv().await {
             stats.bytes_down.fetch_add(data.len() as u64, Ordering::Relaxed);
             let plain = tg_dec.update(&data);
             let cipher = clt_enc.update(&plain);
             if client_write.write_all(&cipher).await.is_err() {
                 break;
+            }
+            if phone && !replied && !cipher.is_empty() {
+                stats.phone_active.fetch_add(1, Ordering::Relaxed);
+                replied = true;
             }
         }
         let _ = client_write.shutdown().await;
@@ -77,10 +83,14 @@ pub async fn bridge_ws(
         () = upstream => {}
         () = downstream => {}
     }
+    if replied {
+        stats.phone_active.fetch_sub(1, Ordering::Relaxed);
+    }
     writer.close().await;
+    replied
 }
 
-pub async fn bridge_tcp(client: TcpStream, remote: TcpStream, ctx: CryptoCtx, stats: Arc<TunnelStats>) {
+pub async fn bridge_tcp(client: TcpStream, remote: TcpStream, ctx: CryptoCtx, stats: Arc<TunnelStats>, phone: bool) -> bool {
     let (mut client_read, mut client_write) = client.into_split();
     let (mut remote_read, mut remote_write) = remote.into_split();
     let CryptoCtx {
@@ -106,7 +116,8 @@ pub async fn bridge_tcp(client: TcpStream, remote: TcpStream, ctx: CryptoCtx, st
         let _ = remote_write.shutdown().await;
     };
 
-    let downstream = async move {
+    let mut replied = false;
+    let downstream = async {
         let mut buffer = vec![0_u8; READ_CHUNK];
         while let Ok(read) = remote_read.read(&mut buffer).await {
             if read == 0 {
@@ -117,6 +128,10 @@ pub async fn bridge_tcp(client: TcpStream, remote: TcpStream, ctx: CryptoCtx, st
             if client_write.write_all(&cipher).await.is_err() {
                 break;
             }
+            if phone && !replied && !cipher.is_empty() {
+                stats.phone_active.fetch_add(1, Ordering::Relaxed);
+                replied = true;
+            }
         }
         let _ = client_write.shutdown().await;
     };
@@ -125,4 +140,8 @@ pub async fn bridge_tcp(client: TcpStream, remote: TcpStream, ctx: CryptoCtx, st
         () = upstream => {}
         () = downstream => {}
     }
+    if replied {
+        stats.phone_active.fetch_sub(1, Ordering::Relaxed);
+    }
+    replied
 }

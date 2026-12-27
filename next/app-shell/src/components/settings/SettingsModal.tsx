@@ -4,7 +4,7 @@ import { AppSettings, elevationBridge, requestAdmin, settingsBridge } from "../.
 import { saveExcludeGames } from "../bypass/presetCatalog";
 import { openProxyLink } from "../telegram/useTgProxy";
 import { Notice } from "../ui/Notice";
-import { IconClose, IconRefresh, IconSend, IconSettings } from "../Icons";
+import { IconApp, IconBolt, IconClose, IconInfo, IconPower, IconRefresh, IconSend, IconSettings, IconShield } from "../Icons";
 import { Dropdown } from "../ui/Dropdown";
 import { Switch } from "../ui/Switch";
 import "../../styles/components/settings.css";
@@ -96,7 +96,25 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
     }
   };
 
-  const toggle = (key: keyof AppSettings) => save({ [key]: !settings[key] });
+  const disabled = saving || loading || Boolean(loadError);
+  const toggleRow = (
+    key: Exclude<keyof AppSettings, "checkIntervalMinutes" | "warpMode">,
+    label: string,
+    description: string,
+  ) => (
+    <label className="settings-row settings-toggle">
+      <span className="settings-copy">
+        <span className="settings-label">{label}</span>
+        <span className="settings-desc">{description}</span>
+      </span>
+      <Switch
+        disabled={disabled}
+        on={Boolean(settings[key])}
+        label={label}
+        onToggle={() => void save({ [key]: !settings[key] })}
+      />
+    </label>
+  );
 
   const handleOpenTelegram = async () => {
     setTgNotice({ tone: "hint", message: "Открываю Telegram…" });
@@ -124,14 +142,14 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
   };
 
   return (
-    <dialog ref={dialog} className="modal-backdrop" onClick={onClose} aria-label="Настройки"
+    <dialog ref={dialog} className="modal-backdrop" onClick={onClose} aria-labelledby="settings-title"
       onCancel={(event) => { event.preventDefault(); onClose(); }}
       onKeyDown={(event) => { if (event.key === "Escape" && dialog.current?.querySelector(".dropdown.is-open")) event.preventDefault(); }}>
-      <div className="modal-dialog" onClick={(e) => e.stopPropagation()}>
+      <div className="modal-dialog settings-modal" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <div className="modal-title-group">
-            <IconSettings size={20} className="modal-icon" />
-            <h2 className="modal-title">Настройки</h2>
+            <IconSettings size={36} className="modal-icon" />
+            <h2 id="settings-title" className="modal-title">Настройки</h2>
           </div>
           <button type="button" className="modal-close" onClick={onClose} aria-label="Закрыть">
             <IconClose size={18} />
@@ -143,128 +161,48 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
         }>{loadError}</Notice>}
         {saveError && <Notice tone="error">{saveError}</Notice>}
         <div className="modal-body" hidden={Boolean(loadError)}>
-          <div className="settings-section">
-            <h3 className="settings-section__title">Система и автозапуск</h3>
+          <section className="settings-section" aria-labelledby="settings-startup">
+            <h3 id="settings-startup"><IconApp size={18} />Запуск приложения</h3>
+            {toggleRow("autostart", "Автозапуск с Windows",
+              "Запускать PrimeBypass при входе в систему через Планировщик заданий.")}
+            {toggleRow("startMinimized", "Запуск без окна",
+              "Только ядро и значок в трее. Включите автозапуск нужных сервисов. Для WARP окно останется свёрнутым.")}
+          </section>
 
-            <div className="setting-row">
-              <div className="setting-info">
-                <span className="setting-label">Автозапуск с Windows</span>
-                <span className="setting-desc">
-                  Запускать при входе в Windows через Планировщик заданий.
-                </span>
+          <section className="settings-section" aria-labelledby="settings-bypass">
+            <h3 id="settings-bypass"><IconShield size={18} />Обход и профили</h3>
+            <div className="settings-row">
+              <div className="settings-copy">
+                <span className="settings-label">Интервал проверки</span>
+                <span className="settings-desc">Как часто проверять сайты и подбирать профили.</span>
               </div>
-              <Switch
-                disabled={saving || loading || Boolean(loadError)}
-                on={settings.autostart}
-                label="Автозапуск с Windows"
-                onToggle={() => void toggle("autostart")}
+              <Dropdown
+                disabled={disabled}
+                value={String(settings.checkIntervalMinutes || 60)}
+                options={INTERVAL_OPTIONS}
+                onChange={(v) => void save({ checkIntervalMinutes: Number(v) })}
+                label="Интервал проверки"
+                size="sm"
               />
             </div>
+            {toggleRow("excludeGames", "Не трогать игры",
+              "При запуске обхода исключать игровые сервисы. В режиме «Вся система» — домены Steam, Epic Games и других сервисов.")}
+          </section>
 
-            <div className="setting-row">
-              <div className="setting-info">
-                <span className="setting-label">Запуск без окна</span>
-                <span className="setting-desc">
-                  Только трей и ядро. Включите автозапуск обхода или Telegram ниже. Для WARP нужен свёрнутый интерфейс.
-                </span>
-              </div>
-              <Switch
-                disabled={saving || loading || Boolean(loadError)}
-                on={settings.startMinimized}
-                label="Запуск без окна"
-                onToggle={() => void toggle("startMinimized")}
-              />
-            </div>
-          </div>
+          <section className="settings-section" aria-labelledby="settings-services">
+            <h3 id="settings-services"><IconPower size={18} />Автозапуск сервисов</h3>
+            {toggleRow("autoBypass", "Обход DPI",
+              "Повторять последний успешный запуск. После смены профиля запустите обход один раз.")}
+            {toggleRow("autoTelegram", "Прокси для Telegram", "Запускать встроенный MTProto-прокси.")}
+            {toggleRow("autoWarp", "Cloudflare WARP", "Подключать туннель при запуске.")}
+          </section>
 
-          <div className="settings-section">
-            <h3 className="settings-section__title">Автоматизация и расписание</h3>
-
-            <div className="setting-row">
-              <div className="setting-info">
-                <span className="setting-label">Автозапуск обхода DPI</span>
-                <span className="setting-desc">
-                  В фоне восстановится последний успешный запуск. После изменения профиля включите обход один раз.
-                </span>
-              </div>
-              <Switch
-                disabled={saving || loading || Boolean(loadError)}
-                on={settings.autoBypass}
-                label="Автозапуск обхода"
-                onToggle={() => void toggle("autoBypass")}
-              />
-            </div>
-
-            <div className="setting-row">
-              <div className="setting-info">
-                <span className="setting-label">Автозапуск прокси для Telegram</span>
-                <span className="setting-desc">
-                  Поднимать встроенный MTProto-прокси для Telegram при старте программы
-                </span>
-              </div>
-              <Switch
-                disabled={saving || loading || Boolean(loadError)}
-                on={settings.autoTelegram}
-                label="Автозапуск прокси для Telegram"
-                onToggle={() => void toggle("autoTelegram")}
-              />
-            </div>
-
-            <div className="setting-row">
-              <div className="setting-info">
-                <span className="setting-label">Автозапуск Cloudflare WARP</span>
-                <span className="setting-desc">
-                  Автоматически подключать туннель Cloudflare WARP при старте программы
-                </span>
-              </div>
-              <Switch
-                disabled={saving || loading || Boolean(loadError)}
-                on={settings.autoWarp}
-                label="Автозапуск Cloudflare WARP"
-                onToggle={() => void toggle("autoWarp")}
-              />
-            </div>
-
-            <div className="setting-row">
-              <div className="setting-info">
-                <span className="setting-label">Не трогать игры</span>
-                <span className="setting-desc">
-                  Пропускать игровые сервисы. В режиме «Вся система» исключаются известные домены, включая Steam и Epic Games. Применяется при запуске обхода.
-                </span>
-              </div>
-              <Switch
-                disabled={saving || loading || Boolean(loadError)}
-                on={Boolean(settings.excludeGames)}
-                label="Не трогать игры"
-                onToggle={() => void toggle("excludeGames")}
-              />
-            </div>
-
-            <div className="setting-row setting-row--action">
-              <div className="setting-info">
-                <span className="setting-label">Интервал автопроверки и подбора профилей</span>
-                <span className="setting-desc">
-                  Периодичность фонового мониторинга доступности сайтов и переподбора лучшего профиля
-                </span>
-              </div>
-              <div style={{ width: "210px" }}>
-                <Dropdown
-                  disabled={saving || loading || Boolean(loadError)}
-                  value={String(settings.checkIntervalMinutes || 60)}
-                  options={INTERVAL_OPTIONS}
-                  onChange={(v) => void save({ checkIntervalMinutes: Number(v) })}
-                  label="Интервал проверки"
-                  size="sm"
-                />
-              </div>
-            </div>
-
-            <div className="setting-row setting-row--action">
-              <div className="setting-info">
-                <span className="setting-label">Быстрое подключение Telegram</span>
-                <span className="setting-desc">
-                  Открыть системную ссылку <code>tg://proxy</code> для мгновенного добавления встроенного прокси в Telegram
-                </span>
+          <section className="settings-section" aria-labelledby="settings-actions">
+            <h3 id="settings-actions"><IconBolt size={18} />Быстрые действия</h3>
+            <div className="settings-row">
+              <div className="settings-copy">
+                <span className="settings-label">Подключение Telegram</span>
+                <span className="settings-desc">Добавить встроенный прокси по ссылке <code>tg://proxy</code>.</span>
               </div>
               <button
                 type="button"
@@ -274,18 +212,14 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
                 title="Открыть добавление прокси прямо в приложении Telegram"
               >
                 <IconSend size={14} />
-                <span>Открыть в Telegram</span>
+                Открыть в Telegram
               </button>
+              {tgNotice && <Notice tone={tgNotice.tone}>{tgNotice.message}</Notice>}
             </div>
-            {tgNotice && <Notice tone={tgNotice.tone}>{tgNotice.message}</Notice>}
-          </div>
-
-          <div className="settings-section">
-            <h3 className="settings-section__title">Обновления</h3>
-            <div className="setting-row setting-row--action">
-              <div className="setting-info">
-                <span className="setting-label">Проверка обновлений</span>
-                <span className="setting-desc">Версия приложения: 0.1.0</span>
+            <div className="settings-row">
+              <div className="settings-copy">
+                <span className="settings-label">Обновления</span>
+                <span className="settings-desc">Версия приложения: 0.1.0</span>
               </div>
               <button
                 type="button"
@@ -294,14 +228,20 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
                 disabled={checkingUpdate}
               >
                 {checkingUpdate ? <span className="spinner" /> : <IconRefresh size={14} />}
-                {checkingUpdate ? "Проверка…" : "Проверить обновление"}
+                {checkingUpdate ? "Проверка…" : "Проверить обновления"}
               </button>
+              {updateMessage && <Notice tone={updateMessage.ok ? "ok" : "error"}>{updateMessage.message}</Notice>}
             </div>
-            {updateMessage && <Notice tone={updateMessage.ok ? "ok" : "error"}>{updateMessage.message}</Notice>}
-          </div>
+          </section>
         </div>
 
         <div className="modal-footer">
+          {!loadError && !saveError && (
+            <span className="settings-status" role="status">
+              {loading || saving ? <span className="spinner" /> : <IconInfo size={15} />}
+              {loading ? "Загружаем настройки…" : saving ? "Сохраняем…" : "Изменения сохраняются автоматически"}
+            </span>
+          )}
           <button type="button" className="btn btn--accent btn--sm" onClick={onClose}>
             Готово
           </button>

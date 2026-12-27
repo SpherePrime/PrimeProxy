@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { SERVICES } from "../../data/hostsServices";
-import { IconBolt, IconChevronDown, IconGlobe, IconRefresh, IconShieldCheck, IconWarning } from "../Icons";
+import { IconBolt, IconChevronDown, IconGamepad, IconGlobe, IconRefresh, IconShieldCheck, IconWarning } from "../Icons";
 import { ServiceBadge } from "../ServiceBadge";
 import { Dropdown } from "../ui/Dropdown";
 import { Switch } from "../ui/Switch";
@@ -56,6 +56,7 @@ export function ProfileTile({
   onToggleWarpTarget,
 }: ProfileTileProps) {
   const [isOpen, setIsOpen] = useState(false);
+  const detailsId = useId();
 
   // Проверяем, есть ли соответствие в списке известных сервисов для точечного DNS
   const hasHostsSync = SERVICES.some(
@@ -96,27 +97,22 @@ export function ProfileTile({
           className="tile__main"
           onClick={() => onToggle(group.target)}
           disabled={disabled || gameProtected}
-          title={gameProtected ? "Сервис исключён игровым фильтром и направляется напрямую" : undefined}
+          title={gameProtected ? "Сервис исключён игровым фильтром и направляется напрямую" : targetDescription(group.target)}
+          aria-label={`Выбрать сервис ${group.target}`}
           aria-pressed={enabled}
         >
-          <ServiceBadge name={group.target} size={36} />
+          <ServiceBadge name={group.target} size={34} />
           <span className="tile__text">
             <span className="tile__name">
               {group.target}
-              {gameProtected && (
-                <span className="chip chip--xs chip--mute" title="Игровой фильтр: трафик идёт напрямую без задержек">
-                  Игровой фильтр
-                </span>
-              )}
-              {hasHostsSync && !gameProtected && (
+              {hasHostsSync && !isWarpFallback && !gameProtected && (
                 <span className="chip chip--xs chip--hosts" title="Точечная DNS-маршрутизация и DPI-десинк">
                   DPI + DNS
                 </span>
               )}
               {isWarpFallback && !gameProtected && (
                 <span
-                  className="chip chip--xs chip--hosts"
-                  style={{ borderColor: "rgba(238, 133, 12, 0.4)", color: "#EE850C", background: "rgba(238, 133, 12, 0.12)" }}
+                  className="chip chip--xs chip--warn"
                   title="Активирован резервный туннель Cloudflare WARP для обхода жесткой IP-блокировки"
                 >
                   WARP Резерв
@@ -124,7 +120,9 @@ export function ProfileTile({
               )}
             </span>
             <span className="tile__desc">
-              {enabled && activeItem ? (
+              {gameProtected ? (
+                <span className="tile__game-status"><IconGamepad size={14} /> Игровой фильтр</span>
+              ) : enabled && activeItem ? (
                 <>
                   <span title={activeItem.name}>Профиль №{rank}</span>
                   {activeItem.measured && (
@@ -150,8 +148,9 @@ export function ProfileTile({
           title={`Настройка профиля и DNS для ${group.target}`}
           aria-label={`Профили и DNS: ${group.target}`}
           aria-expanded={isOpen}
+          aria-controls={isOpen ? detailsId : undefined}
         >
-          <span>Топ-5</span>
+          <span>Профили</span>
           <IconChevronDown size={14} className={isOpen ? "icon-rotated" : ""} />
         </button>
 
@@ -164,13 +163,20 @@ export function ProfileTile({
       </div>
 
       {isOpen && (
-        <div className="tile__top5-body">
+        <div id={detailsId} className="tile__top5-body">
           {/* Секция 1: Топ-5 пресетов winws */}
           <div className="tile__top5-head">
             <span>Профили для {group.target}</span>
             <span className="chip chip--sm">Автозамена при сбое</span>
           </div>
 
+          {!enabled && (
+            <p className="tile__selection-note">
+              {gameProtected
+                ? "Чтобы выбрать этот сервис, отключите игровой фильтр."
+                : "Выбор профиля не включает обход. Включите сервис переключателем выше."}
+            </p>
+          )}
           <ul className="tile__top5-list">
             {top5.map((profile) => {
               const isActive = profile.name === activePreset;
@@ -215,6 +221,7 @@ export function ProfileTile({
                       <button
                         type="button"
                         className="btn btn--outline btn--xs"
+                        aria-label={`Выбрать профиль ${profile.name} для ${group.target}`}
                         onClick={() => onSelectPreset(group.target, profile.name)}
                         disabled={actionsDisabled}
                       >

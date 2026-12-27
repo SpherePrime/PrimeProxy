@@ -91,6 +91,12 @@ test("Telegram shares only the selected network and keeps the desktop link local
     { host: "0.0.0.0", lan_ip: ip, port: 1455, domain: "worker.test" },
     { host: "127.0.0.1", port: 1455, domain: "worker.test" },
   ]);
+  await core.startTgProxy("0.0.0.0", 1455, "worker.test", ip, "192.168.11.20");
+  await core.startTgProxy("127.0.0.1", 1455, "worker.test", undefined, "192.168.11.20");
+  assert.deepEqual(requests.slice(2), [
+    { host: "0.0.0.0", lan_ip: ip, phone_ip: "192.168.11.20", port: 1455, domain: "worker.test" },
+    { host: "127.0.0.1", port: 1455, domain: "worker.test" },
+  ]);
   const link = "tg://proxy?server=127.0.0.1&port=1455&secret=ddtest";
   const status = { link, host: "0.0.0.0", running: true, lan: { ip } };
   assert.equal(phoneProxyLink(status), "https://t.me/proxy?server=192.168.10.5&port=1455&secret=ddtest");

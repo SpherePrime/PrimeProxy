@@ -444,6 +444,7 @@ export async function setDns(servers: string[], ifname = "", reset = false): Pro
 export interface TgNetwork {
   name: string;
   ip: string;
+  phone_ip?: string;
 }
 
 export async function fetchTgNetworks(): Promise<TgNetwork[]> {
@@ -454,6 +455,8 @@ export async function fetchTgNetworks(): Promise<TgNetwork[]> {
 
 export interface TgProxyStatus {
   lan: TgNetwork | null;
+  phone: [string, "rejected" | "check" | "incomplete" | "invalid" | "routing" | "unavailable" | "disconnected"] | null;
+  phone_active: number;
   configured: boolean;
   host: string;
   port: number;
@@ -483,12 +486,13 @@ export async function startTgProxy(
   port: number,
   domain: string,
   lanIp?: string,
+  phoneIp?: string,
 ): Promise<Pick<TgProxyStatus, "running" | "host" | "port" | "front" | "link">> {
   const response = await fetch(`${BASE}/api/tg/proxy/start`, {
     signal: AbortSignal.timeout(10000),
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ host, port, domain, lan_ip: lanIp }),
+    body: JSON.stringify({ host, port, domain, lan_ip: lanIp, phone_ip: lanIp ? phoneIp : undefined }),
   });
   if (!response.ok) throw await errorFrom(response);
   const data = await response.json();

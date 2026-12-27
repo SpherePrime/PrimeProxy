@@ -17,14 +17,16 @@ import { TopBar } from "./components/shell/TopBar";
 import { TelegramPage } from "./components/telegram/TelegramPage";
 import { elevationBridge, requestAdmin, settingsBridge } from "./electronBridge";
 import { useEngineStatus } from "./hooks/useEngineStatus";
+import { useWindowVisible } from "./hooks/useWindowVisible";
 
 export function App() {
   const [page, setPage] = useState<PageId>("bypass");
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const engine = useEngineStatus();
+  const visible = useWindowVisible();
   const [startRequested, setStartRequested] = useState(false);
   const [startupErrors, setStartupErrors] = useState<string[]>([]);
-  const bypass = useBypass(startRequested, () => setStartRequested(false), page === "bypass");
+  const bypass = useBypass(startRequested, () => setStartRequested(false), visible && page === "bypass");
+  const engine = useEngineStatus(bypass.status, visible);
   const warpPending = useRef(false);
 
   const [requesting, setRequesting] = useState(false);
@@ -97,7 +99,7 @@ export function App() {
   }, []);
 
   return (
-    <div className="app">
+    <div className={`app${visible ? "" : " is-hidden"}`}>
       <a className="skip-link" href="#main">
         К содержимому
       </a>

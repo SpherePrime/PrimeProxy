@@ -73,6 +73,12 @@
   flex-basis: 100%;
 }
 
+.tg-qr__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
 .tg-qr__body {
   display: flex;
   align-items: center;
@@ -92,7 +98,8 @@
   font-size: 16px;
 }
 
-.tg-qr__body p {
+.tg-qr__body p,
+.tg-qr__body button {
   margin-top: 8px;
 }
 

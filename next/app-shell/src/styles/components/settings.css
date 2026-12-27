@@ -94,61 +94,6 @@ dialog.modal-backdrop {
   gap: 24px;
 }
 
-.settings-section {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.settings-section__title {
-  margin: 0;
-  font-size: 12px;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  color: var(--text-dim);
-}
-
-.setting-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 12px 16px;
-  border-radius: var(--r-md);
-  background: var(--surface-2);
-  border: 1px solid var(--line);
-  transition: border-color var(--t-fast) var(--ease);
-}
-
-.setting-row:hover {
-  border-color: var(--line-strong);
-}
-
-.setting-row--action {
-  flex-wrap: wrap;
-}
-
-.setting-info {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-  flex: 1;
-}
-
-.setting-label {
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--text);
-}
-
-.setting-desc {
-  font-size: 12px;
-  color: var(--text-dim);
-  line-height: 1.4;
-}
-
 .modal-dialog > .notice {
   margin: 14px 24px 0;
 }
@@ -201,16 +146,198 @@ dialog.modal-backdrop {
     flex-wrap: wrap;
     gap: 8px;
   }
+}
 
-  .setting-row {
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 10px;
-    padding: 12px;
+.settings-modal {
+  width: calc(100% - 48px);
+  max-width: 940px;
+  background: var(--bg);
+  border-radius: var(--r-xl);
+  animation: modal-zoom-in var(--t-fast) var(--ease);
+}
+
+.settings-modal .modal-header {
+  padding: 14px 20px;
+  background: linear-gradient(110deg, var(--violet-soft), transparent 40%), var(--surface-1);
+}
+
+.settings-modal .modal-icon {
+  padding: 7px;
+  border-radius: var(--r-sm);
+  background: var(--accent-soft);
+}
+
+.settings-modal .modal-title {
+  font-size: 21px;
+  letter-spacing: -0.035em;
+}
+
+.settings-modal .modal-close {
+  color: var(--text-dim);
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+}
+
+.settings-modal .modal-close:hover {
+  color: var(--text);
+  background: var(--surface-hover);
+}
+
+.settings-modal .modal-body:not([hidden]) {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  padding: 18px 20px;
+  overscroll-behavior: contain;
+}
+
+.settings-modal .settings-section {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: linear-gradient(var(--surface-2), var(--surface-1));
+  box-shadow: var(--shadow-1);
+}
+
+.settings-modal h3 {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 12px 16px 10px;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.3;
+  letter-spacing: -0.02em;
+}
+
+.settings-modal h3 svg {
+  color: var(--accent);
+}
+
+.settings-modal .settings-row {
+  flex: 1 0 auto;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 8px;
+  padding: 10px 16px;
+  border-top: 1px solid var(--line);
+}
+
+.settings-modal .settings-toggle {
+  flex-direction: row;
+  justify-content: space-between;
+  align-items: center;
+  gap: 14px;
+  cursor: pointer;
+  transition: background var(--t-fast) var(--ease);
+}
+
+.settings-modal .settings-toggle:last-child {
+  border-radius: 0 0 var(--r-md) var(--r-md);
+}
+
+.settings-modal .settings-toggle:hover,
+.settings-modal .settings-toggle:focus-within {
+  background: rgba(255, 255, 255, 0.035);
+}
+
+.settings-modal .settings-toggle:has(:disabled) {
+  cursor: not-allowed;
+}
+
+.settings-modal .switch:disabled,
+.settings-modal .dropdown__trigger:disabled {
+  opacity: 0.55;
+}
+
+.settings-modal .settings-copy {
+  display: grid;
+  gap: 3px;
+  overflow-wrap: anywhere;
+}
+
+.settings-modal .settings-label {
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.settings-modal .settings-desc,
+.settings-modal .settings-status {
+  color: var(--text-dim);
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+.settings-modal .dropdown__trigger {
+  height: 34px;
+  border-color: var(--line-strong);
+  background: var(--bg-deep);
+  font-size: 13px;
+}
+
+.settings-modal .settings-row .notice {
+  padding: 6px 10px;
+  gap: 10px;
+  font-size: 12.5px;
+}
+
+.settings-modal .settings-row .notice__icon {
+  width: 20px;
+  height: 20px;
+  padding: 3px;
+}
+
+.settings-modal .modal-footer {
+  align-items: center;
+  gap: 12px;
+  background: var(--surface-1);
+  padding: 12px 20px;
+}
+
+.settings-modal .settings-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-right: auto;
+}
+
+.settings-modal .modal-footer .btn {
+  min-width: 108px;
+}
+
+@media (max-height: 740px) {
+  .settings-modal .modal-body:not([hidden]) {
+    gap: 12px;
+    padding-block: 14px;
   }
 
-  .setting-row--action > div:last-child,
-  .setting-row--action > .btn {
-    width: 100%;
+  .settings-modal .modal-header,
+  .settings-modal .modal-footer {
+    padding-block: 9px;
+  }
+
+  .settings-modal h3 {
+    padding-block: 8px;
+  }
+
+  .settings-modal .settings-row {
+    padding-block: 6px;
+    gap: 6px;
+  }
+}
+
+@media (max-width: 800px) {
+  .settings-modal {
+    max-width: 560px;
+    width: calc(100% - 28px);
+  }
+
+  .settings-modal .modal-body:not([hidden]) {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 14px;
   }
 }

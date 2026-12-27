@@ -1384,6 +1384,7 @@ pub struct WarpTunnelState {
 struct WarpTunnelShared {
     resources_dir: String,
     data: Mutex<WarpTunnelData>,
+    core_cache: Mutex<Option<(Instant, Option<String>)>>,
 }
 
 #[derive(Default)]
@@ -1423,19 +1424,46 @@ impl WarpTunnelState {
             inner: Arc::new(WarpTunnelShared {
                 resources_dir,
                 data: Mutex::new(WarpTunnelData::default()),
+                core_cache: Mutex::new(None),
             }),
         }
     }
 
-    fn stop_active(&self) {
+    fn core_path(&self, refresh: bool) -> Option<String> {
+        let mut cache = self.inner.core_cache.lock().expect("кеш пути WARP");
+        if !refresh {
+            if let Some((at, path)) = cache.as_ref() {
+                if at.elapsed() < Duration::from_secs(30) {
+                    return path.clone();
+                }
+            }
+        }
+        let path = locate_sing_box_exe(&self.inner.resources_dir);
+        *cache = Some((Instant::now(), path.clone()));
+        path
+    }
+
+    async fn stop_active(&self) -> Result<(), (StatusCode, Json<Value>)> {
         let active = match self.inner.data.lock() {
             Ok(mut guard) => guard.active.take(),
             Err(_) => None,
         };
-        if let Some(mut tunnel) = active {
-            terminate_child(&mut tunnel.child, tunnel.pid);
+        if let Some(tunnel) = active {
+            terminate_async(tunnel.child).await?;
         }
+        Ok(())
     }
+}
+
+async fn terminate_async(mut child: Child) -> Result<(), (StatusCode, Json<Value>)> {
+    tokio::task::spawn_blocking(move || {
+        let pid = child.id();
+        terminate_child(&mut child, pid);
+    })
+    .await
+    .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({
+        "ok": false, "error": format!("Не удалось завершить процесс WARP: {error}")
+    }))))
 }
 
 impl Drop for WarpTunnelShared {
@@ -1629,7 +1657,7 @@ async fn install_sing_box_core() -> Result<(String, String), String> {
 }
 
 /// POST /api/warp/tunnel/install-core — скачивание и установка `sing-box-lx`.
-pub async fn install_core() -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+pub async fn install_core(State(state): State<WarpTunnelState>) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let (core_path, version) = install_sing_box_core().await.map_err(|error| {
         (
             StatusCode::BAD_GATEWAY,
@@ -1637,6 +1665,7 @@ pub async fn install_core() -> Result<Json<Value>, (StatusCode, Json<Value>)> {
         )
     })?;
 
+    *state.inner.core_cache.lock().expect("кеш пути WARP") = None;
     Ok(Json(json!({
         "ok": true,
         "core_path": core_path,
@@ -2004,7 +2033,7 @@ pub struct StartTunnelRequest {
 
 /// GET /api/warp/tunnel/status — состояние встроенного туннеля sing-box-lx.
 pub async fn tunnel_status(State(state): State<WarpTunnelState>) -> Json<Value> {
-    let core_path = locate_sing_box_exe(&state.inner.resources_dir);
+    let core_path = state.core_path(false);
     let core_installed = core_path.is_some();
 
     let (running, pid, mode, domains, included_processes, endpoint, proxy_port, game_filter, last_error) = match state.inner.data.lock() {
@@ -2182,9 +2211,9 @@ pub async fn tunnel_start(
         .filter(|s| !s.is_empty())
         .map(str::to_string);
 
-    state.stop_active();
+    state.stop_active().await?;
 
-    let core_exe = match locate_sing_box_exe(&state.inner.resources_dir) {
+    let core_exe = match state.core_path(true) {
         Some(path) => path,
         None => {
             let (installed_path, _) = install_sing_box_core().await.map_err(|error| {
@@ -2196,6 +2225,7 @@ pub async fn tunnel_start(
                     Json(json!({ "ok": false, "error": error })),
                 )
             })?;
+            *state.inner.core_cache.lock().expect("кеш пути WARP") = Some((Instant::now(), Some(installed_path.clone())));
             installed_path
         }
     };
@@ -2385,7 +2415,7 @@ pub async fn tunnel_start(
                         last_attempt_error = format!(
                             "эндпоинт {endpoint} подтвердил trace, но теряет внешний трафик (api.telegram.org)"
                         );
-                        terminate_child(&mut child, pid);
+                        terminate_async(child).await?;
                         continue;
                     }
                     creds.endpoint = endpoint.clone();
@@ -2436,7 +2466,7 @@ pub async fn tunnel_start(
             }
         }
 
-        terminate_child(&mut child, pid);
+        terminate_async(child).await?;
     }
 
     if let Ok(mut guard) = state.inner.data.lock() {
@@ -2449,15 +2479,15 @@ pub async fn tunnel_start(
 }
 
 /// POST /api/warp/tunnel/stop — остановка встроенного туннеля sing-box-lx.
-pub async fn tunnel_stop(State(state): State<WarpTunnelState>) -> Json<Value> {
-    state.stop_active();
+pub async fn tunnel_stop(State(state): State<WarpTunnelState>) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    state.stop_active().await?;
     if let Ok(mut guard) = state.inner.data.lock() {
         guard.last_error = None;
     }
-    Json(json!({
+    Ok(Json(json!({
         "ok": true,
         "running": false,
-    }))
+    })))
 }
 
 // ─────────────────────────────── тесты ─────────────────────────────────

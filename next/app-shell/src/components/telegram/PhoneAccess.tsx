@@ -1,24 +1,49 @@
 import { useState } from "react";
-import { QrCode, Smartphone } from "lucide-react";
+import { QrCode, Smartphone, Wifi } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
 import { Notice } from "../ui/Notice";
 import { Switch } from "../ui/Switch";
 import { phoneProxyLink, TgModel } from "./useTgProxy";
 
-function PhoneQr({ link }: { link: string }) {
-  const [visible, setVisible] = useState(false);
+const stages = {
+  rejected: "Другая подсеть. Если это ваш телефон, остановите прокси и укажите его IPv4 в поле «Другая подсеть».",
+  check: "Порт доступен. Теперь откройте QR-код Telegram и подтвердите подключение.",
+  incomplete: "Порт доступен, но устройство не завершило подключение. Повторите попытку в Telegram.",
+  invalid: "Не удалось распознать MTProto. Удалите старый прокси в Telegram и отсканируйте новый код.",
+  routing: "MTProto распознан. Ждём ответа Telegram…",
+  unavailable: "До ПК запрос дошёл, но ответа Telegram нет. Проверьте подключение через Telegram Desktop.",
+  disconnected: "Данные Telegram передавались. Соединение закрыто.",
+};
+
+function PhoneQr({ link, check }: { link: string; check: string }) {
+  const [mode, setMode] = useState<"telegram" | "check" | null>(null);
+  const [direct, setDirect] = useState(false);
+  const testing = mode === "check";
   return (
     <div className="tg-qr">
-      <button type="button" className="btn btn--outline btn--sm" aria-expanded={visible} onClick={() => setVisible(!visible)}>
-        <QrCode size={16} aria-hidden />{visible ? "Скрыть QR-код" : "Показать QR-код"}
-      </button>
-      {visible && <div className="tg-qr__body">
-        <QRCodeSVG value={link} size={196} level="M" marginSize={4} title="Подключение прокси Telegram" />
-        <div>
+      <div className="tg-qr__actions">
+        <button type="button" className="btn btn--accent btn--sm" aria-expanded={mode === "telegram"} onClick={() => setMode(mode === "telegram" ? null : "telegram")}>
+          <QrCode size={16} aria-hidden />{mode === "telegram" ? "Скрыть QR-код" : "QR-код Telegram"}
+        </button>
+        <button type="button" className="btn btn--outline btn--sm" aria-expanded={testing} onClick={() => setMode(testing ? null : "check")}>
+          <Wifi size={16} aria-hidden />{testing ? "Скрыть проверку" : "Проверить связь"}
+        </button>
+      </div>
+      {mode && <div className="tg-qr__body">
+        <QRCodeSVG value={testing ? check : direct ? link.replace("https://t.me/", "tg://") : link} size={196} level="M" marginSize={4} title={testing ? "Проверка порта" : "Подключение прокси Telegram"} />
+        {testing ? <div>
+          <h3>Откройте на телефоне</h3>
+          <p>Сканируйте камерой или введите в браузере <span className="mono">{check}</span>. На странице должно появиться «Порт доступен».</p>
+          <p className="hint">Нет ответа? Проверьте, что Wi-Fi не гостевой, устройства не изолированы, а брандмауэр Windows разрешает вход на этот порт. На iPhone разрешите Telegram доступ к локальной сети.</p>
+        </div> : <div>
           <h3>Откройте камеру телефона</h3>
-          <p>Подключитесь к Wi-Fi того же роутера, наведите камеру на код и подтвердите подключение в Telegram.</p>
+          <p>Подключитесь к домашнему Wi-Fi, наведите камеру на код и подтвердите подключение в Telegram.</p>
+          <button type="button" className="btn btn--outline btn--sm" aria-pressed={direct} onClick={() => setDirect(!direct)}>
+            {direct ? "Вернуть код t.me" : "Открыть без t.me"}
+          </button>
+          {direct && <p>Код использует ссылку tg://. Если камера её не распознаёт, верните обычный код.</p>}
           <p className="hint">В коде есть секрет прокси. Не делитесь снимком экрана.</p>
-        </div>
+        </div>}
       </div>}
     </div>
   );
@@ -28,13 +53,15 @@ export function PhoneAccess({ model }: { model: TgModel }) {
   const { share, running, networks, status } = model;
   const link = phoneProxyLink(status);
   const network = status?.lan;
+  const event = status?.phone;
+  const warning = event && ["rejected", "invalid", "unavailable", "incomplete"].includes(event[1]);
   return (
     <section className="panel tg-phone">
       <div className="tg-phone__head">
         <Smartphone size={21} aria-hidden />
         <div>
           <h2 className="panel__title">Доступ с телефона</h2>
-          <p className="panel__note">{network ? `${network.name} · ${network.ip}:${status.port}` : running ? "Остановите прокси, чтобы включить доступ по локальной сети." : "Телефон — по Wi-Fi, компьютер — по кабелю или Wi-Fi того же роутера."}</p>
+          <p className="panel__note">{network ? `${network.name} · ${network.ip}:${status.port}${network.phone_ip ? ` · Допущен также ${network.phone_ip}` : ""}` : running ? "Остановите прокси, чтобы включить доступ по локальной сети." : "Телефон — по Wi-Fi, компьютер — по кабелю или Wi-Fi того же роутера."}</p>
         </div>
         <Switch label="Доступ с телефона" on={share} disabled={!status || running || model.busy} onToggle={model.toggleShare} />
       </div>
@@ -44,18 +71,24 @@ export function PhoneAccess({ model }: { model: TgModel }) {
         ) : <>
           <label className="field">
             <span className="field__label">Сеть компьютера</span>
-            <select className="select" value={model.lanIp} disabled={model.busy} onChange={event => model.setSelectedIp(event.target.value)}>
+            <select className="select" value={model.lanIp} disabled={model.busy} onChange={event => { model.setSelectedIp(event.target.value); model.setPhoneIp(""); }}>
               {!model.lanIp && <option value="" disabled>Выберите сеть</option>}
               {networks.map(net => <option key={net.ip} value={net.ip}>{net.name} · {net.ip}</option>)}
             </select>
           </label>
+          <label className="field">
+            <span className="field__label">Другая подсеть · необязательно</span>
+            <input className="input input--mono" placeholder="IPv4 телефона" maxLength={15} disabled={model.busy} value={model.phoneIp} onChange={event => model.setPhoneIp(event.target.value)} />
+          </label>
           <button type="button" className="btn btn--accent" disabled={!model.canStart || model.busy} onClick={() => void model.connect()}>Запустить для ПК и телефона</button>
-          <p className="hint">Только для доверенной сети. При автозапуске прокси будет доступен только на ПК.</p>
+          <p className="hint">Разрешена домашняя подсеть и, если указан, один дополнительный адрес. При автозапуске — только ПК.</p>
         </>}
       </div>}
-      {link && <>
-        <PhoneQr key={link} link={link} />
-        <p className="hint">Нет связи? Проверьте, разрешён ли порт {status?.port} в брандмауэре частной сети и не изолированы ли устройства на роутере. Чтобы закрыть доступ, остановите прокси.</p>
+      {link && network && <>
+        <PhoneQr key={link} link={link} check={`http://${network.ip}:${status.port}/check`} />
+        {status.phone_active > 0 ? <Notice tone="ok">Telegram передаёт данные на устройство в локальной сети.</Notice> : event ? (
+          <Notice tone={warning ? "warn" : "hint"}>{event[0]} · {stages[event[1]]}</Notice>
+        ) : <p className="hint" role="status">Ждём подключения из локальной сети. Если Telegram не подключается, проверьте связь с телефона.</p>}
       </>}
     </section>
   );

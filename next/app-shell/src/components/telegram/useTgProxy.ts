@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useWindowVisible } from "../../hooks/useWindowVisible";
 import { filesBridge } from "../../electronBridge";
 import { fetchTgNetworks, fetchTgProxy, fetchTgWorker, startTgProxy, stopTgProxy, TgNetwork, TgProxyStatus, TgWorkerData } from "../../api";
 
@@ -31,12 +32,15 @@ export function phoneProxyLink(status: TgProxyStatus | null) {
 }
 
 export function useTgProxy() {
+  const visible = useWindowVisible();
+  const initialized = useRef(false);
   const [status, setStatus] = useState<TgProxyStatus | null>(null);
   const [host, setHost] = useState(DEFAULT_HOST);
   const [share, setShare] = useState(false);
   const [networks, setNetworks] = useState<TgNetwork[] | null>(null);
   const [networkError, setNetworkError] = useState("");
   const [selectedIp, setSelectedIp] = useState("");
+  const [phoneIp, setPhoneIp] = useState("");
   const [port, setPort] = useState(String(DEFAULT_PORT));
   const [domain, setDomain] = useState("");
   const [busy, setBusy] = useState(false);
@@ -63,6 +67,7 @@ export function useTgProxy() {
       if (data.running) {
         setHost(data.lan ? DEFAULT_HOST : data.host);
         setShare(Boolean(data.lan));
+        setPhoneIp(data.lan?.phone_ip || "");
         setSelectedIp(data.lan?.ip || "");
         setPort(String(data.port));
         setDomain(data.domain || "");
@@ -79,15 +84,15 @@ export function useTgProxy() {
   }, []);
 
   useEffect(() => {
+    if (!visible) return;
     let alive = true;
     let timer: number;
-    let initialized = false;
     const tick = async () => {
       const data = await load();
       if (!alive) return;
       timer = window.setTimeout(tick, POLL_MS);
-      if (!data || initialized) return;
-      initialized = true;
+      if (!data || initialized.current) return;
+      initialized.current = true;
       if (data.host && !data.running) setHost(data.host);
       if (data.port) setPort(String(data.port));
       setDomain(data.domain || "");
@@ -98,7 +103,7 @@ export function useTgProxy() {
       revision.current++;
       window.clearTimeout(timer);
     };
-  }, [load]);
+  }, [load, visible]);
 
   const running = status?.running ?? false;
   const link = running ? status!.link : "";
@@ -107,7 +112,7 @@ export function useTgProxy() {
   const canStart = Boolean(status && (running || !share || lanIp));
 
   useEffect(() => {
-    if (!share || running) return;
+    if (!share || running || !visible) return;
     let alive = true;
     let timer: number;
     const update = async () => {
@@ -129,11 +134,12 @@ export function useTgProxy() {
       window.clearTimeout(timer);
       setNetworks(null);
     };
-  }, [share, running]);
+  }, [share, running, visible]);
 
   function toggleShare() {
     setShare(!share);
     setSelectedIp("");
+    setPhoneIp("");
     setNetworkError("");
     setError("");
     setNotice("");
@@ -166,11 +172,20 @@ export function useTgProxy() {
       setError("Порт должен быть числом от 1 до 65535");
       return;
     }
+    if (share && phoneIp.trim()) {
+      const parts = phoneIp.trim().split(".");
+      const [a, b] = parts.map(Number);
+      if (phoneIp.trim() === lanIp || parts.length !== 4 || parts.some(p => !/^(0|[1-9]\d{0,2})$/.test(p) || Number(p) > 255) ||
+          !(a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168))) {
+        setError("Укажите локальный IPv4 телефона из настроек Wi-Fi или оставьте поле пустым.");
+        return;
+      }
+    }
     setBusy(true);
     setError("");
     let link: string;
     try {
-      const proxy = await startTgProxy(share ? "0.0.0.0" : host.trim() || DEFAULT_HOST, value, domain.trim(), share ? lanIp : undefined);
+      const proxy = await startTgProxy(share ? "0.0.0.0" : host.trim() || DEFAULT_HOST, value, domain.trim(), share ? lanIp : undefined, phoneIp.trim() || undefined);
       link = proxy.link;
       await load();
     } catch (e) {
@@ -227,6 +242,8 @@ export function useTgProxy() {
     networkError,
     lanIp,
     setSelectedIp,
+    phoneIp,
+    setPhoneIp,
     host,
     setHost,
     port,

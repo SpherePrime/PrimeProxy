@@ -224,7 +224,12 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
   const effectiveMode: ProfileMode = status?.running && status.system_wide ? "system" : profileMode;
 
   const [checkIntervalMinutes, setCheckIntervalMinutes] = useState(60);
-  const [nextCheckSeconds, setNextCheckSeconds] = useState(60 * 60);
+  const [nextCheckSeconds, updateCountdown] = useState(60 * 60);
+  const deadline = useRef(Date.now() + 3600000);
+  const setNextCheckSeconds = useCallback((seconds: number) => {
+    deadline.current = Date.now() + seconds * 1000;
+    updateCountdown(seconds);
+  }, []);
   const [lastCheckTime, setLastCheckTime] = useState<number | null>(null);
   const [lastFullTuneTime, setLastFullTuneTime] = useState<number | null>(null);
   const autoBlockedCount = useMemo(
@@ -256,6 +261,7 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
     if (!warpFallbackTargets.length || changingWarp || autoRunning) return;
     let active = true;
     const verify = async () => {
+      if (document.hidden) return;
       try {
         const tunnel = await fetchWarpTunnelStatus();
         if (!active || !tunnel.ok) return;
@@ -478,11 +484,15 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
     let alive = true;
     let timer: number;
     let initialized = false;
+    let polling = false;
+    const cadence = () => document.hidden ? 30000 : STATUS_POLL_MS;
     async function poll() {
+      if (polling) return;
+      polling = true;
       try {
         const snapshot = await fetchWsStatus();
         if (!alive) return;
-        if (!strategyController.current) setStatus(snapshot);
+        if (!strategyController.current) setStatus(previous => JSON.stringify(previous) === JSON.stringify(snapshot) ? previous : snapshot);
         if (!initialized) {
           const [list, rights] = await Promise.all([fetchPresets(), snapshot.platform === "windows" ? null : fetchPrivilege()]);
           if (!alive) return;
@@ -500,10 +510,21 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
           setPollError(e instanceof TypeError ? "Проверьте, запущен ли primecore-server. Повторяю подключение…" : (e as Error).message);
         }
       }
-      if (alive) timer = window.setTimeout(poll, STATUS_POLL_MS);
+      polling = false;
+      if (alive) timer = window.setTimeout(poll, cadence());
     }
+    const resume = () => {
+      window.clearTimeout(timer);
+      if (!document.hidden) void poll();
+      else if (!polling) timer = window.setTimeout(poll, cadence());
+    };
+    document.addEventListener("visibilitychange", resume);
     void poll();
-    return () => { alive = false; window.clearTimeout(timer); };
+    return () => {
+      alive = false;
+      document.removeEventListener("visibilitychange", resume);
+      window.clearTimeout(timer);
+    };
   }, []);
 
   useEffect(() => {
@@ -525,11 +546,11 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
       } catch {
         // При восстановлении связи продолжим с последней полученной строки.
       }
-      if (alive) timer = window.setTimeout(pollLogs, LOG_POLL_MS);
+      if (alive && status?.running) timer = window.setTimeout(pollLogs, LOG_POLL_MS);
     }
     void pollLogs();
     return () => { alive = false; window.clearTimeout(timer); };
-  }, [visible]);
+  }, [visible, status?.running]);
 
   const startRef = useRef<() => Promise<void>>();
   const stopRef = useRef<() => Promise<boolean>>();
@@ -1486,9 +1507,11 @@ export function useBypass(startRequested: boolean, onConsumed: () => void, visib
 
   useEffect(() => {
     if (profileMode !== "auto" || strategyProgress) return;
-    const interval = setInterval(() => setNextCheckSeconds((prev) => Math.max(0, prev - 1)), 1000);
+    const tick = () => updateCountdown(Math.max(0, Math.ceil((deadline.current - Date.now()) / 1000)));
+    tick();
+    const interval = setInterval(tick, visible ? 1000 : 15000);
     return () => clearInterval(interval);
-  }, [profileMode, strategyProgress]);
+  }, [profileMode, strategyProgress, visible]);
 
   useEffect(() => {
     if (strategyProgress || profileMode !== "auto" || nextCheckSeconds > 0 || autoRunning || pollError) return;

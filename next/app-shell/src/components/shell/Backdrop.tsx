@@ -7,9 +7,8 @@ export function Backdrop() {
 
   return (
     <div className="backdrop" aria-hidden="true">
-      <span className="backdrop__grid" />
-      <span className="backdrop__glow" />
-      <span className="backdrop__glow backdrop__glow--low" />
+      <span className="backdrop__facets"><i /><i /><i /></span>
+      <span className="backdrop__facets"><i /><i /><i /></span>
       <span className="backdrop__cursor" ref={cursorRef} />
     </div>
   );

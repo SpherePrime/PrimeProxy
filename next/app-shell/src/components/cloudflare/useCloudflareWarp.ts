@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useWindowVisible } from "../../hooks/useWindowVisible";
 import { fetchWarpTunnelStatus, queryDns, startWarpTunnel, stopWarpTunnel } from "../../api";
 import { loadExcludedApps, readExcludeGames, saveExcludeGames } from "../bypass/presetCatalog";
 import { getApiBase, settingsBridge, WarpMode, WarpStatus } from "../../electronBridge";
@@ -152,6 +153,7 @@ export async function toggleSavedWarp(autostart = false) {
 }
 
 export function useCloudflareWarp() {
+  const visible = useWindowVisible();
   const [awgTunnel, setAwgTunnel] = useState<WarpTunnelStatus | null>(null);
   const [awgBusy, setAwgBusy] = useState(false);
   const [awgMode, setAwgModeState] = useState<AwgTunnelMode>(readSavedMode);
@@ -505,28 +507,27 @@ export function useCloudflareWarp() {
   }, []);
 
   useEffect(() => {
-    if (awgBusy) return;
+    if (awgBusy || !visible) return;
     void refreshAwgTunnel();
     void probeLatency();
-    const timer = setInterval(() => {
-      void refreshAwgTunnel();
-      void probeLatency();
-    }, 4000);
+    const timer = setInterval(refreshAwgTunnel, 4000);
+    const latency = setInterval(probeLatency, 15000);
     return () => {
       statusRevision.current++;
       clearInterval(timer);
+      clearInterval(latency);
     };
-  }, [awgBusy, refreshAwgTunnel, probeLatency]);
+  }, [awgBusy, visible, refreshAwgTunnel, probeLatency]);
 
   useEffect(() => {
-    if (!awgTunnel?.running) return;
+    if (!awgTunnel?.running || !visible) return;
     const interval = setInterval(() => {
       if (connectTimestampRef.current) {
         setUptimeSeconds(Math.floor((Date.now() - connectTimestampRef.current) / 1000));
       }
     }, 1000);
     return () => clearInterval(interval);
-  }, [awgTunnel?.running]);
+  }, [awgTunnel?.running, visible]);
 
   const isConnected = Boolean(awgTunnel?.running);
   const isConnecting = Boolean(awgBusy && !isConnected);

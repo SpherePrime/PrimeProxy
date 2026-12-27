@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ring::rand::{SecureRandom, SystemRandom};
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Mutex;
 
@@ -28,8 +28,22 @@ const DIRECT_BACKOFF: Duration = Duration::from_secs(60);
 const DOMAIN_REFRESH: Duration = Duration::from_secs(3600);
 const BAD_HANDSHAKE_DRAIN: usize = 64 * 1024;
 
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PhoneStage {
+    Rejected,
+    Check,
+    Incomplete,
+    Invalid,
+    Routing,
+    Unavailable,
+    Disconnected,
+}
+
 #[derive(Default)]
 pub struct TunnelStats {
+    pub phone: Mutex<Option<(std::net::IpAddr, PhoneStage)>>,
+    pub phone_active: AtomicU64,
     pub connections: AtomicU64,
     pub active: AtomicU64,
     pub bytes_up: AtomicU64,
@@ -174,6 +188,8 @@ impl Tunnel {
             rng: SystemRandom::new(),
         });
 
+        *self.stats.phone.lock().await = None;
+        self.stats.phone_active.store(0, Ordering::Relaxed);
         self.stats.connections.store(0, Ordering::Relaxed);
         self.stats.bytes_up.store(0, Ordering::Relaxed);
         self.stats.bytes_down.store(0, Ordering::Relaxed);
@@ -182,6 +198,10 @@ impl Tunnel {
         let (shutdown, mut stop) = tokio::sync::oneshot::channel();
         let network = lan.clone();
         let accept = tokio::spawn(async move {
+            let mut adapter = network.clone();
+            if let Some(selected) = adapter.as_mut() {
+                selected.phone_ip = None;
+            }
             let mut clients = tokio::task::JoinSet::new();
             let mut check = tokio::time::interval(Duration::from_secs(3));
             loop {
@@ -189,7 +209,7 @@ impl Tunnel {
                     _ = &mut stop => break,
                     _ = clients.join_next(), if !clients.is_empty() => continue,
                     _ = check.tick(), if network.is_some() => {
-                        if let Some(selected) = &network {
+                        if let Some(selected) = &adapter {
                             if !lan::interfaces().await.is_ok_and(|list| list.contains(selected)) {
                                 *shared.stats.last_error.lock().await = "Сеть изменилась. Выберите адрес компьютера и запустите прокси заново.".into();
                                 break;
@@ -207,21 +227,30 @@ impl Tunnel {
                         continue;
                     }
                 };
-                if !stream.local_addr().is_ok_and(|local| lan::allows(network.as_ref(), local.ip(), peer.ip())) {
+                let Ok(local) = stream.local_addr() else { continue };
+                let remote = matches!(peer.ip(), std::net::IpAddr::V4(ip) if ip.is_private() && peer.ip() != local.ip());
+                if !lan::allows(network.as_ref(), local.ip(), peer.ip()) {
+                    if remote && network.as_ref().is_some_and(|net| local.ip() == net.ip) {
+                        *shared.stats.phone.lock().await = Some((peer.ip(), PhoneStage::Rejected));
+                    }
                     continue;
                 }
+                let phone = remote.then_some(peer.ip());
                 let shared = shared.clone();
                 clients.spawn(async move {
                     let _ = stream.set_nodelay(true);
                     shared.stats.connections.fetch_add(1, Ordering::Relaxed);
                     shared.stats.active.fetch_add(1, Ordering::Relaxed);
-                    if let Err(error) = serve_client(stream, shared.clone()).await {
-                        *shared.stats.last_error.lock().await = error;
+                    if let Err(error) = serve_client(stream, shared.clone(), phone).await {
+                        if phone.is_none() {
+                            *shared.stats.last_error.lock().await = error;
+                        }
                     }
                     shared.stats.active.fetch_sub(1, Ordering::Relaxed);
                 });
             }
             clients.shutdown().await;
+            shared.stats.phone_active.store(0, Ordering::Relaxed);
             shared.stats.active.store(0, Ordering::Relaxed);
         });
         let refresh = tokio::spawn(refresh_domains(self.balancer.clone()));
@@ -294,14 +323,62 @@ enum Upstream {
     },
 }
 
-async fn serve_client(mut client: TcpStream, shared: Arc<Shared>) -> Result<(), String> {
+enum Incoming {
+    Init([u8; HANDSHAKE_LEN]),
+    Check,
+    OtherHttp,
+}
+
+async fn read_init(client: &mut TcpStream, lan: bool) -> std::io::Result<Incoming> {
     let mut init = [0_u8; HANDSHAKE_LEN];
-    tokio::time::timeout(HANDSHAKE_TIMEOUT, client.read_exact(&mut init))
-        .await
-        .map_err(|_| "Telegram не прислал рукопожатие".to_string())?
-        .map_err(|_| "Telegram закрыл соединение до рукопожатия".to_string())?;
+    client.read_exact(&mut init[..4]).await?;
+    if lan && &init[..4] == b"GET " {
+        let mut request = Vec::with_capacity(512);
+        let mut chunk = [0; 512];
+        while request.len() < 8192 {
+            let n = client.read(&mut chunk).await?;
+            if n == 0 { break; }
+            request.extend_from_slice(&chunk[..n]);
+            if request.windows(4).any(|s| s == b"\r\n\r\n") { break; }
+        }
+        let check = request.starts_with(b"/check HTTP/1.") && request.ends_with(b"\r\n\r\n");
+        let (status, body) = if check {
+            ("200 OK", "PrimeBypass · Порт доступен. Вернитесь на ПК и откройте QR-код Telegram.")
+        } else {
+            ("404 Not Found", "")
+        };
+        let response = format!("HTTP/1.1 {status}\r\nConnection: close\r\nCache-Control: no-store\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+        client.write_all(response.as_bytes()).await?;
+        return Ok(if check { Incoming::Check } else { Incoming::OtherHttp });
+    }
+    client.read_exact(&mut init[4..]).await?;
+    Ok(Incoming::Init(init))
+}
+
+async fn serve_client(mut client: TcpStream, shared: Arc<Shared>, phone: Option<std::net::IpAddr>) -> Result<(), String> {
+    let lan = !client.local_addr().map_err(|e| e.to_string())?.ip().is_loopback();
+    let init = match tokio::time::timeout(HANDSHAKE_TIMEOUT, read_init(&mut client, lan)).await {
+        Ok(Ok(Incoming::Init(init))) => init,
+        Ok(Ok(Incoming::OtherHttp)) => return Ok(()),
+        Ok(Ok(Incoming::Check)) => {
+            if let Some(ip) = phone {
+                *shared.stats.phone.lock().await = Some((ip, PhoneStage::Check));
+            }
+            return Ok(());
+        }
+        result => {
+            if let Some(ip) = phone {
+                *shared.stats.phone.lock().await = Some((ip, PhoneStage::Incomplete));
+            }
+            return Err(if result.is_err() { "Telegram не прислал рукопожатие" } else { "Telegram закрыл соединение до рукопожатия" }.into());
+        }
+    };
 
     let Some(hello) = parse_client_hello(&init, &shared.secret) else {
+        if let Some(ip) = phone {
+            *shared.stats.phone.lock().await = Some((ip, PhoneStage::Invalid));
+            return Err("Проверьте ссылку прокси в Telegram".into());
+        }
         let mut sink = vec![0_u8; 4096];
         let mut drained = 0;
         while drained < BAD_HANDSHAKE_DRAIN {
@@ -324,42 +401,64 @@ async fn serve_client(mut client: TcpStream, shared: Arc<Shared>) -> Result<(), 
     });
     let ctx = build_crypto(&hello, &shared.secret, &relay_init);
 
-    let upstream = open_upstream(&shared, dc, hello.is_media, is_test).await?;
-    match upstream {
-        Upstream::Ws {
-            reader,
-            writer,
-            label,
-            split,
-        } => {
-            *shared.stats.last_front.lock().await = label;
-            writer
-                .send(&relay_init)
-                .await
-                .map_err(|error| format!("заголовок к Telegram не ушёл: {error}"))?;
-            let splitter = split.then(|| MsgSplitter::new(hello.proto));
-            shared.stats.last_error.lock().await.clear();
-            bridge::bridge_ws(client, reader, writer, ctx, splitter, shared.stats.clone()).await;
-        }
-        Upstream::Tcp { mut stream, label } => {
-            *shared.stats.last_front.lock().await = label;
-            tokio::io::AsyncWriteExt::write_all(&mut stream, &relay_init)
-                .await
-                .map_err(|error| format!("заголовок к Telegram не ушёл: {error}"))?;
-            shared.stats.last_error.lock().await.clear();
-            bridge::bridge_tcp(client, stream, ctx, shared.stats.clone()).await;
-        }
+    if let Some(ip) = phone {
+        *shared.stats.phone.lock().await = Some((ip, PhoneStage::Routing));
     }
-    Ok(())
+    let result = async {
+        let upstream = open_upstream(&shared, dc, hello.is_media, is_test).await?;
+        let replied = match upstream {
+            Upstream::Ws { reader, writer, label, split } => {
+                *shared.stats.last_front.lock().await = label;
+                writer.send(&relay_init).await
+                    .map_err(|error| format!("заголовок к Telegram не ушёл: {error}"))?;
+                let splitter = split.then(|| MsgSplitter::new(hello.proto));
+                shared.stats.last_error.lock().await.clear();
+                bridge::bridge_ws(client, reader, writer, ctx, splitter, shared.stats.clone(), phone.is_some()).await
+            }
+            Upstream::Tcp { mut stream, label } => {
+                *shared.stats.last_front.lock().await = label;
+                stream.write_all(&relay_init).await
+                    .map_err(|error| format!("заголовок к Telegram не ушёл: {error}"))?;
+                shared.stats.last_error.lock().await.clear();
+                bridge::bridge_tcp(client, stream, ctx, shared.stats.clone(), phone.is_some()).await
+            }
+        };
+        Ok(replied)
+    }.await;
+    if let Some(ip) = phone {
+        let stage = if matches!(result, Ok(true)) { PhoneStage::Disconnected } else { PhoneStage::Unavailable };
+        *shared.stats.phone.lock().await = Some((ip, stage));
+    }
+    result.map(|_| ())
 }
 
 async fn open_upstream(shared: &Shared, dc: i32, is_media: bool, is_test: bool) -> Result<Upstream, String> {
+    let direct = try_direct(shared, dc, is_media, is_test);
+    tokio::pin!(direct);
+    tokio::select! {
+        result = &mut direct => match result {
+            Some(route) => return Ok(route),
+            None => return try_backup(shared, dc, is_media, is_test).await,
+        },
+        _ = tokio::time::sleep(Duration::from_millis(1500)) => {}
+    }
+    let backup = try_backup(shared, dc, is_media, is_test);
+    tokio::pin!(backup);
+    tokio::select! {
+        result = &mut direct => match result {
+            Some(route) => Ok(route),
+            None => backup.await,
+        },
+        result = &mut backup => match result {
+            Ok(route) => Ok(route),
+            Err(error) => direct.await.ok_or(error),
+        }
+    }
+}
+
+async fn try_backup(shared: &Shared, dc: i32, is_media: bool, is_test: bool) -> Result<Upstream, String> {
     let mut errors: Vec<String> = Vec::new();
     let media = if is_media { " media" } else { "" };
-
-    if let Some(upstream) = try_direct(shared, dc, is_media, is_test, &mut errors).await {
-        return Ok(upstream);
-    }
 
     if let (Some(worker), Some(dst)) = (shared.worker.as_deref(), fallback_ip(dc, is_test)) {
         let path = format!("{WS_PATH}?dst={dst}&dc={dc}");
@@ -436,7 +535,7 @@ async fn open_upstream(shared: &Shared, dc: i32, is_media: bool, is_test: bool) 
     ))
 }
 
-async fn try_direct(shared: &Shared, dc: i32, is_media: bool, is_test: bool, errors: &mut Vec<String>) -> Option<Upstream> {
+async fn try_direct(shared: &Shared, dc: i32, is_media: bool, is_test: bool) -> Option<Upstream> {
     let ip = redirect_ip(dc)?;
     let key = (dc, is_media);
     let now = Instant::now();
@@ -452,7 +551,9 @@ async fn try_direct(shared: &Shared, dc: i32, is_media: bool, is_test: bool, err
     let path = if is_test { WS_PATH_TEST } else { WS_PATH };
     let fronting_first = shared.fronting_first.load(Ordering::Relaxed);
     let media = if is_media { " media" } else { "" };
-    for domain in ws_domains(dc, is_media) {
+    let mut domains = ws_domains(dc, is_media);
+    domains.dedup();
+    for domain in domains {
         for fronting in [fronting_first, !fronting_first] {
             let target = WsTarget {
                 connect_host: ip,
@@ -461,18 +562,15 @@ async fn try_direct(shared: &Shared, dc: i32, is_media: bool, is_test: bool, err
                 path,
                 fronting,
             };
-            match connect(&target, &shared.tls, DIRECT_TIMEOUT).await {
-                Ok((reader, writer)) => {
-                    shared.fronting_first.store(fronting, Ordering::Relaxed);
-                    let mode = if fronting { "прямой WS, фронтинг" } else { "прямой WS" };
-                    return Some(Upstream::Ws {
-                        reader,
-                        writer,
-                        label: format!("DC{dc}{media} · {mode} {domain}"),
-                        split: true,
-                    });
-                }
-                Err(error) => errors.push(error),
+            if let Ok((reader, writer)) = connect(&target, &shared.tls, DIRECT_TIMEOUT).await {
+                shared.fronting_first.store(fronting, Ordering::Relaxed);
+                let mode = if fronting { "прямой WS, фронтинг" } else { "прямой WS" };
+                return Some(Upstream::Ws {
+                    reader,
+                    writer,
+                    label: format!("DC{dc}{media} · {mode} {domain}"),
+                    split: true,
+                });
             }
         }
     }
@@ -504,6 +602,28 @@ mod tests {
         assert!(matches!(read, Ok(0) | Err(_)));
         tunnel.start(&info.host, info.port, &secret, None, None).await.unwrap();
         assert!(tunnel.stop().await);
+    }
+
+    #[tokio::test]
+    async fn port_check_handles_fragmented_http_without_consuming_mtproto() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        for (request, expected) in [("/check", "200 OK"), ("/favicon.ico", "404 Not Found")] {
+            let mut client = TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+            let (mut socket, _) = listener.accept().await.unwrap();
+            client.write_all(b"GE").await.unwrap();
+            client.write_all(format!("T {request} HTTP/1.1\r\nHost: local\r\n\r\n").as_bytes()).await.unwrap();
+            let input = read_init(&mut socket, true).await.unwrap();
+            assert_eq!(matches!(input, Incoming::Check), request == "/check");
+            drop(socket);
+            let mut response = String::new();
+            client.read_to_string(&mut response).await.unwrap();
+            assert!(response.starts_with(&format!("HTTP/1.1 {expected}")));
+            assert!(!response.contains("secret"));
+        }
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+        let (mut socket, _) = listener.accept().await.unwrap();
+        client.write_all(&[7; HANDSHAKE_LEN]).await.unwrap();
+        assert!(matches!(read_init(&mut socket, true).await.unwrap(), Incoming::Init(bytes) if bytes == [7; HANDSHAKE_LEN]));
     }
 
     #[test]

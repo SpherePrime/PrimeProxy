@@ -1,8 +1,6 @@
 import { useEffect, useState } from "react";
-import { fetchHealth, fetchTgProxy, fetchWarpTunnelStatus, fetchWsStatus, WsStatus } from "../api";
+import { fetchHealth, fetchTgProxy, fetchWarpTunnelStatus, WsStatus } from "../api";
 import { elevationBridge } from "../electronBridge";
-
-const POLL_MS = 3000;
 
 export type CoreLink = "checking" | "online" | "offline";
 
@@ -14,43 +12,38 @@ export interface EngineSnapshot {
   incomplete: boolean;
 }
 
-export function useEngineStatus(): EngineSnapshot {
-  const [snapshot, setSnapshot] = useState<EngineSnapshot>({ link: "checking", status: null, tgRunning: false, warpRunning: false, incomplete: false });
+export function useEngineStatus(status: WsStatus | null, visible: boolean): EngineSnapshot {
+  const [services, setServices] = useState<Omit<EngineSnapshot, "status">>({ link: "checking", tgRunning: false, warpRunning: false, incomplete: false });
 
   useEffect(() => {
-    if (snapshot.link !== "checking") elevationBridge()?.refreshTray();
-  }, [snapshot.link, snapshot.status?.running, snapshot.tgRunning, snapshot.warpRunning]);
+    if (services.link !== "checking") elevationBridge()?.refreshTray();
+  }, [services.link, status?.running, services.tgRunning, services.warpRunning]);
 
   useEffect(() => {
+    if (!visible) return;
     let alive = true;
-    const poll = async () => {
-      const healthy = await fetchHealth();
-      if (!alive) return;
-      if (!healthy) {
-        setSnapshot({ link: "offline", status: null, tgRunning: false, warpRunning: false, incomplete: false });
-        return;
-      }
-      const [status, tg, warp] = await Promise.all([
-        fetchWsStatus().catch(() => null),
+    let timer: number;
+    const tick = async () => {
+      const [tg, warp] = await Promise.all([
         fetchTgProxy().catch(() => null),
         fetchWarpTunnelStatus().catch(() => null),
       ]);
-      if (alive) setSnapshot({
-        link: "online", status, tgRunning: Boolean(tg?.running), warpRunning: Boolean(warp?.running),
-        incomplete: !status || !tg || !warp?.ok,
-      });
-    };
-    let timer: number;
-    const tick = async () => {
-      await poll();
-      if (alive) timer = window.setTimeout(tick, POLL_MS);
+      if (!alive) return;
+      const link = tg || warp || await fetchHealth() ? "online" : "offline";
+      if (!alive) return;
+      const tgRunning = Boolean(tg?.running);
+      const warpRunning = Boolean(warp?.running);
+      const incomplete = !tg || !warp?.ok;
+      setServices(prev => prev.link === link && prev.tgRunning === tgRunning && prev.warpRunning === warpRunning && prev.incomplete === incomplete
+        ? prev : { link, tgRunning, warpRunning, incomplete });
+      timer = window.setTimeout(tick, 3000);
     };
     void tick();
     return () => {
       alive = false;
       window.clearTimeout(timer);
     };
-  }, []);
+  }, [visible]);
 
-  return snapshot;
+  return { ...services, status, incomplete: services.link === "online" && (services.incomplete || !status) };
 }

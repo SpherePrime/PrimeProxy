@@ -14,7 +14,7 @@ pub const DEFAULT_PORT: u16 = 1443;
 #[derive(Clone)]
 pub struct TgState {
     state_dir: String,
-    access: std::sync::Arc<tokio::sync::Mutex<()>>,
+    config: std::sync::Arc<tokio::sync::Mutex<Option<TgProxyConfig>>>,
     tunnel: std::sync::Arc<crate::tg_mtproto::Tunnel>,
 }
 
@@ -34,7 +34,7 @@ impl TgState {
     pub fn new(state_dir: String) -> Self {
         Self {
             state_dir,
-            access: Default::default(),
+            config: Default::default(),
             tunnel: std::sync::Arc::new(crate::tg_mtproto::Tunnel::new()),
         }
     }
@@ -131,8 +131,14 @@ fn ensure_config(state_dir: &str) -> Result<(TgProxyConfig, bool), (StatusCode, 
 }
 
 pub async fn proxy(State(state): State<TgState>) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let _guard = state.access.lock().await;
-    let (config, existed) = ensure_config(&state.state_dir)?;
+    let mut cached = state.config.lock().await;
+    let (config, existed) = if let Some(config) = cached.as_ref() {
+        (config.clone(), true)
+    } else {
+        let result = ensure_config(&state.state_dir)?;
+        *cached = Some(result.0.clone());
+        result
+    };
     let running = state.tunnel.running().await;
     let stats = state.tunnel.stats();
     let (host, port) = match &running {
@@ -149,6 +155,8 @@ pub async fn proxy(State(state): State<TgState>) -> Result<Json<Value>, (StatusC
         "front": if config.domain.is_empty() { running.as_ref().map(|item| item.0.front.clone()) } else { Some(config.domain.clone()) },
         "started_at": running.as_ref().map(|item| item.1),
         "lan": running.as_ref().and_then(|item| item.2.as_ref()),
+        "phone": stats.phone.lock().await.clone(),
+        "phone_active": stats.phone_active.load(order),
         "connections": stats.connections.load(order),
         "active": stats.active.load(order),
         "bytes_up": stats.bytes_up.load(order),
@@ -169,6 +177,8 @@ pub struct TgProxyStartRequest {
     #[serde(default)]
     pub lan_ip: Option<std::net::Ipv4Addr>,
     #[serde(default)]
+    pub phone_ip: Option<std::net::Ipv4Addr>,
+    #[serde(default)]
     pub host: String,
     #[serde(default)]
     pub port: u16,
@@ -187,12 +197,17 @@ pub async fn proxy_start(
     } else {
         request.host.trim().to_string()
     };
+    if request.phone_ip.is_some_and(|ip| !ip.is_private() || Some(ip) == request.lan_ip || request.lan_ip.is_none()) {
+        return Err(ws_error(StatusCode::BAD_REQUEST, "Укажите локальный IPv4 телефона из настроек Wi-Fi.".into()));
+    }
     let lan = match (host.as_str(), request.lan_ip) {
         ("0.0.0.0", Some(ip)) => {
             let Json(adapters) = networks().await?;
-            Some(adapters.into_iter().find(|net| net.ip == ip).ok_or_else(|| {
+            let mut selected = adapters.into_iter().find(|net| net.ip == ip).ok_or_else(|| {
                 ws_error(StatusCode::BAD_REQUEST, "Адрес компьютера изменился. Обновите список сетей.".into())
-            })?)
+            })?;
+            selected.phone_ip = request.phone_ip;
+            Some(selected)
         }
         (_, None) if host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback()) => None,
         _ => return Err(ws_error(StatusCode::BAD_REQUEST, "Для доступа с телефона включите локальную сеть и выберите адрес компьютера.".into())),
@@ -204,7 +219,11 @@ pub async fn proxy_start(
             "домен воркера выглядит неверно".to_string(),
         ));
     }
-    let _guard = state.access.lock().await;
+    let mut cached = state.config.lock().await;
+    if state.tunnel.running().await.is_some() {
+        return Err(ws_error(StatusCode::CONFLICT, "Прокси уже запущен".into()));
+    }
+    *cached = None;
     let (config, _) = ensure_config(&state.state_dir)?;
     let port = if request.port == 0 { config.port } else { request.port };
     let port = if port == 0 { DEFAULT_PORT } else { port };
@@ -235,6 +254,7 @@ pub async fn proxy_start(
         return Err(ws_error(StatusCode::INTERNAL_SERVER_ERROR, error));
     }
 
+    *cached = Some(saved);
     Ok(Json(json!({
         "ok": true,
         "running": true,
@@ -246,7 +266,7 @@ pub async fn proxy_start(
 }
 
 pub async fn proxy_stop(State(state): State<TgState>) -> Json<Value> {
-    let _guard = state.access.lock().await;
+    let _guard = state.config.lock().await;
     let stopped = state.tunnel.stop().await;
     Json(json!({ "ok": true, "running": false, "stopped": stopped }))
 }
@@ -390,6 +410,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn polling_uses_cached_config_but_start_rechecks_it() {
+        let dir = tmpdir("cached");
+        let app = router(&dir);
+        let (_, first) = get(app.clone(), "/api/tg/proxy").await;
+        assert_eq!(first["phone_active"], 0);
+        assert!(first["phone"].is_null());
+        std::fs::write(config_path(&dir), "{").unwrap();
+        let (status, second) = get(app.clone(), "/api/tg/proxy").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(second["link"], first["link"]);
+        let (status, _) = post_json(app, "/api/tg/proxy/start", "{}").await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    }
+
+    #[tokio::test]
     async fn start_raises_listener_and_stop_closes_it() {
         let dir = tmpdir("start");
         let app = router(&dir);
@@ -422,6 +457,8 @@ mod tests {
         let dir = tmpdir("network");
         let app = router(&dir);
         for body in [
+            r#"{"host":"127.0.0.1","phone_ip":"192.168.2.20"}"#,
+            r#"{"host":"0.0.0.0","lan_ip":"192.168.1.25","phone_ip":"8.8.8.8"}"#,
             r#"{"host":"0.0.0.0"}"#,
             r#"{"host":"::"}"#,
             r#"{"host":"192.168.1.25"}"#,

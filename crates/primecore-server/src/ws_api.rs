@@ -1604,29 +1604,11 @@ fn stop_sync(state: &WsState, expected_pid: Option<u32>) -> Result<Value, (Statu
 /// {"running":true,"pid":1234,"preset":"A + B","names":["A","B"],"qnum":300,"root":false}
 /// ```
 pub async fn status(State(state): State<WsState>) -> Json<Value> {
-    let record = {
-        let controller = state
-            .inner
-            .controller
-            .lock()
-            .expect("контроллер не отравлен");
-        controller.clone()
-    };
-    let pid = record.as_ref().and_then(|running| running.pid);
-    // Запись есть, но процесс мог умереть: живость подтверждает демон
-    // `privd` (op status). Ошибка опроса трактуется как «не жив».
-    let alive = match pid {
-        Some(pid) => {
-            let executor = Arc::clone(&state.inner.executor);
-            tokio::task::spawn_blocking(move || executor.is_running(pid))
-                .await
-                .ok()
-                .and_then(|result| result.ok())
-                .unwrap_or(false)
-        }
-        None => false,
-    };
-    let running = record.as_ref().filter(|_| alive);
+    let record = tokio::task::spawn_blocking(move || {
+        let record = state.inner.controller.lock().expect("контроллер не отравлен").clone();
+        record.filter(|running| running.pid.is_some_and(|pid| state.inner.executor.is_running(pid).unwrap_or(false)))
+    }).await.expect("проверка процесса завершена");
+    let running = record.as_ref();
     let root = is_root();
     let mut answer = json!({
         "running": running.is_some(),
