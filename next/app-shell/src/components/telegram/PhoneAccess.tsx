@@ -1,12 +1,13 @@
 import { useState } from "react";
 import { QrCode, Smartphone, Wifi } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
+import { setTgFirewall } from "../../api";
 import { Notice } from "../ui/Notice";
 import { Switch } from "../ui/Switch";
 import { phoneProxyLink, TgModel } from "./useTgProxy";
 
 const stages = {
-  rejected: "Другая подсеть. Если это ваш телефон, остановите прокси и укажите его IPv4 в поле «Другая подсеть».",
+  rejected: "Другая подсеть. Если это ваш телефон, остановите прокси и укажите его в поле «IPv4 телефона».",
   check: "Порт доступен. Теперь откройте QR-код Telegram и подтвердите подключение.",
   incomplete: "Порт доступен, но устройство не завершило подключение. Повторите попытку в Telegram.",
   invalid: "Не удалось распознать MTProto. Удалите старый прокси в Telegram и отсканируйте новый код.",
@@ -54,6 +55,16 @@ export function PhoneAccess({ model }: { model: TgModel }) {
   const link = phoneProxyLink(status);
   const network = status?.lan;
   const event = status?.phone;
+  const [firewallPending, setFirewallPending] = useState(false);
+  const [firewallError, setFirewallError] = useState("");
+  const devices = status?.devices ?? [];
+  async function changeFirewall(enabled: boolean) {
+    setFirewallPending(true);
+    setFirewallError("");
+    try { await setTgFirewall(enabled); }
+    catch (error) { setFirewallError((error as Error).message); }
+    finally { setFirewallPending(false); }
+  }
   const warning = event && ["rejected", "invalid", "unavailable", "incomplete"].includes(event[1]);
   return (
     <section className="panel tg-phone">
@@ -77,7 +88,7 @@ export function PhoneAccess({ model }: { model: TgModel }) {
             </select>
           </label>
           <label className="field">
-            <span className="field__label">Другая подсеть · необязательно</span>
+            <span className="field__label">IPv4 телефона · необязательно</span>
             <input className="input input--mono" placeholder="IPv4 телефона" maxLength={15} disabled={model.busy} value={model.phoneIp} onChange={event => model.setPhoneIp(event.target.value)} />
           </label>
           <button type="button" className="btn btn--accent" disabled={!model.canStart || model.busy} onClick={() => void model.connect()}>Запустить для ПК и телефона</button>
@@ -86,10 +97,20 @@ export function PhoneAccess({ model }: { model: TgModel }) {
       </div>}
       {link && network && <>
         <PhoneQr key={link} link={link} check={`http://${network.ip}:${status.port}/check`} />
-        {status.phone_active > 0 ? <Notice tone="ok">Telegram передаёт данные на устройство в локальной сети.</Notice> : event ? (
+        {status.firewall_available && network.phone_ip && !status.firewall_enabled && <div>
+          <button type="button" className="btn btn--outline btn--sm" disabled={firewallPending || model.busy} onClick={() => void changeFirewall(true)}>Разрешить в брандмауэре Windows</button>
+          <p className="hint">Только {network.phone_ip} → {network.ip}:{status.port} (TCP). Если роутер не соединяет подсети, это не поможет.</p>
+        </div>}
+        {!!devices.length && <section className="tg-phone-devices" aria-label="Устройства прокси">
+          <h3>Устройства прокси</h3>
+          <ul>{devices.map(device => <li key={device.ip}><code>{device.ip}</code> · {device.forwarding_connections > 0 ? `Передача данных · соединений: ${device.forwarding_connections}` : device.last_stage === "forwarding" ? "Передача данных" : stages[device.last_stage]}</li>)}</ul>
+        </section>}
+        {!devices.length && (status.phone_active > 0 ? <Notice tone="ok">Telegram передаёт данные на устройство в локальной сети.</Notice> : event ? (
           <Notice tone={warning ? "warn" : "hint"}>{event[0]} · {stages[event[1]]}</Notice>
-        ) : <p className="hint" role="status">Ждём подключения из локальной сети. Если Telegram не подключается, проверьте связь с телефона.</p>}
+        ) : <p className="hint" role="status">Пока ни одного запроса с телефона. Откройте проверку связи на телефоне.</p>)}
       </>}
+      {status?.firewall_available && (status.firewall_enabled || !running && share) && <button type="button" className="btn btn--outline btn--sm" disabled={firewallPending || model.busy} onClick={() => void changeFirewall(false)}>Удалить правило Windows</button>}
+      {firewallError && <Notice tone="error">{firewallError}</Notice>}
     </section>
   );
 }

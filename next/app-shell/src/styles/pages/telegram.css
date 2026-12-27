@@ -53,6 +53,20 @@
   color: var(--accent);
 }
 
+.tg-phone-devices ul {
+  display: grid;
+  gap: 6px;
+  padding: 0;
+  list-style: none;
+}
+
+.tg-phone-devices li {
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+}
+
 .tg-phone__setup {
   display: flex;
   align-items: flex-end;

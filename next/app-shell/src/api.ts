@@ -457,6 +457,9 @@ export interface TgProxyStatus {
   lan: TgNetwork | null;
   phone: [string, "rejected" | "check" | "incomplete" | "invalid" | "routing" | "unavailable" | "disconnected"] | null;
   phone_active: number;
+  devices?: { ip: string; last_stage: NonNullable<TgProxyStatus["phone"]>[1] | "forwarding"; forwarding_connections: number }[];
+  firewall_available?: boolean;
+  firewall_enabled?: boolean;
   configured: boolean;
   host: string;
   port: number;
@@ -500,7 +503,16 @@ export async function startTgProxy(
   return data;
 }
 
-export async function stopTgProxy(): Promise<{ ok: boolean; stopped: boolean }> {
+export async function setTgFirewall(enabled: boolean): Promise<void> {
+  await request("/api/tg/proxy/firewall", {
+    method: "POST",
+    signal: AbortSignal.timeout(20000),
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ enabled }),
+  });
+}
+
+export async function stopTgProxy(): Promise<{ ok: boolean; stopped: boolean; firewall_error?: string }> {
   const response = await fetch(`${BASE}/api/tg/proxy/stop`, { method: "POST", signal: AbortSignal.timeout(10000) });
   if (!response.ok) throw await errorFrom(response);
   const data = await response.json();
@@ -773,7 +785,7 @@ export async function startWarpTunnel(opts: {
     }
   }
   const result = await request<WarpTunnelStatus>("/api/warp/tunnel/start", {
-    signal: AbortSignal.timeout(35000),
+    signal: AbortSignal.timeout(75000),
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(opts),

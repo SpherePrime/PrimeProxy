@@ -14,6 +14,7 @@ mod fakes_api;
 mod hosts_file_api;
 mod log_analyzer_api;
 mod tg_api;
+mod tg_firewall;
 mod tg_mtproto;
 pub mod system_api;
 pub mod warp_api;
@@ -660,6 +661,7 @@ pub(crate) fn router(app: App) -> Router {
         .route("/api/tg/proxy/networks", get(tg_api::networks))
         .route("/api/tg/proxy/start", post(tg_api::proxy_start))
         .route("/api/tg/proxy/stop", post(tg_api::proxy_stop))
+        .route("/api/tg/proxy/firewall", post(tg_api::firewall))
         .route("/api/tg/proxy/worker", get(tg_api::proxy_worker))
         .route("/api/ws/presets", get(ws_api::presets))
         .route("/api/ws/preset", get(ws_api::preset))
@@ -696,11 +698,13 @@ fn port(value: Option<&str>) -> std::io::Result<u16> {
 
 fn session_router(token: Option<String>) -> Router {
     let router = build_router();
-    let Some(token) = token else { return router };
     router.layer(axum::middleware::from_fn(move |request: axum::extract::Request, next: axum::middleware::Next| {
         let authorized = request.uri().path() == "/health"
             || request.method() == axum::http::Method::OPTIONS
-            || request.headers().get("x-prime-session").is_some_and(|v| v.as_bytes() == token.as_bytes());
+            || match &token {
+                Some(token) => request.headers().get("x-prime-session").is_some_and(|v| v.as_bytes() == token.as_bytes()),
+                None => request.uri().path() != "/api/tg/proxy/firewall",
+            };
         async move {
             use axum::response::IntoResponse;
             if authorized {
@@ -738,6 +742,18 @@ async fn sidecar_session_protects_local_api_without_breaking_health() {
         }
         let response = app.clone().oneshot(builder.body(Body::empty()).unwrap()).await.unwrap();
         assert_eq!(response.status(), expected);
+    }
+}
+
+#[tokio::test]
+async fn changing_firewall_requires_a_sidecar_session() {
+    use axum::{body::Body, http::Request};
+    use tower::ServiceExt;
+    for token in [None, Some("test-session".into())] {
+        let response = session_router(token).oneshot(Request::post("/api/tg/proxy/firewall")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"enabled":true}"#)).unwrap()).await.unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     }
 }
 

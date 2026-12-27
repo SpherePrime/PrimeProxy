@@ -202,8 +202,9 @@ export function useTgProxy() {
     setError("");
     setNotice("");
     try {
-      await stopTgProxy();
+      const result = await stopTgProxy();
       await load();
+      if (result.firewall_error) setError(`Прокси остановлен, но правило Windows не удалено: ${result.firewall_error}`);
     } catch (e) {
       setError(String(e instanceof Error ? e.message : e));
     } finally {

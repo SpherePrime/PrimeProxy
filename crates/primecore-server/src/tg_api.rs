@@ -16,6 +16,7 @@ pub struct TgState {
     state_dir: String,
     config: std::sync::Arc<tokio::sync::Mutex<Option<TgProxyConfig>>>,
     tunnel: std::sync::Arc<crate::tg_mtproto::Tunnel>,
+    firewall_enabled: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl FromRef<crate::App> for TgState {
@@ -35,6 +36,7 @@ impl TgState {
         Self {
             state_dir,
             config: Default::default(),
+            firewall_enabled: Default::default(),
             tunnel: std::sync::Arc::new(crate::tg_mtproto::Tunnel::new()),
         }
     }
@@ -156,6 +158,9 @@ pub async fn proxy(State(state): State<TgState>) -> Result<Json<Value>, (StatusC
         "started_at": running.as_ref().map(|item| item.1),
         "lan": running.as_ref().and_then(|item| item.2.as_ref()),
         "phone": stats.phone.lock().await.clone(),
+        "firewall_available": cfg!(windows),
+        "firewall_enabled": state.firewall_enabled.load(order),
+        "devices": if running.is_some() { stats.devices() } else { Vec::new() },
         "phone_active": stats.phone_active.load(order),
         "connections": stats.connections.load(order),
         "active": stats.active.load(order),
@@ -265,9 +270,38 @@ pub async fn proxy_start(
     })))
 }
 
+#[derive(Deserialize)]
+pub struct FirewallRequest {
+    enabled: bool,
+}
+
+pub async fn firewall(State(state): State<TgState>, Json(body): Json<FirewallRequest>) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let _guard = state.config.lock().await;
+    let scope = if body.enabled {
+        let (info, _, network) = state.tunnel.running().await.ok_or_else(|| ws_error(StatusCode::CONFLICT, "Сначала запустите прокси для телефона.".into()))?;
+        let network = network.ok_or_else(|| ws_error(StatusCode::BAD_REQUEST, "Включите доступ с телефона.".into()))?;
+        let phone = network.phone_ip.ok_or_else(|| ws_error(StatusCode::BAD_REQUEST, "Укажите IPv4 телефона перед запуском прокси.".into()))?;
+        Some((network.ip, info.port, phone))
+    } else { None };
+    #[cfg(windows)]
+    if !crate::win_tools::is_elevated().map_err(|error| ws_error(StatusCode::INTERNAL_SERVER_ERROR, error))? {
+        return Err(ws_error(StatusCode::FORBIDDEN, "Откройте PrimeBypass от администратора, запустите прокси для телефона и повторите действие.".into()));
+    }
+    crate::tg_firewall::change(scope).await.map_err(|error| ws_error(StatusCode::BAD_REQUEST, error))?;
+    state.firewall_enabled.store(body.enabled, std::sync::atomic::Ordering::Relaxed);
+    Ok(Json(json!({ "ok": true, "enabled": body.enabled })))
+}
+
 pub async fn proxy_stop(State(state): State<TgState>) -> Json<Value> {
     let _guard = state.config.lock().await;
     let stopped = state.tunnel.stop().await;
+    let order = std::sync::atomic::Ordering::Relaxed;
+    if state.firewall_enabled.load(order) {
+        if let Err(error) = crate::tg_firewall::change(None).await {
+            return Json(json!({ "ok": true, "running": false, "stopped": stopped, "firewall_error": error }));
+        }
+        state.firewall_enabled.store(false, order);
+    }
     Json(json!({ "ok": true, "running": false, "stopped": stopped }))
 }
 

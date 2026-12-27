@@ -18,7 +18,7 @@ pub async fn bridge_ws(
     ctx: CryptoCtx,
     mut splitter: Option<MsgSplitter>,
     stats: Arc<TunnelStats>,
-    phone: bool,
+    phone: Option<std::net::IpAddr>,
 ) -> bool {
     let (mut client_read, mut client_write) = client.into_split();
     let CryptoCtx {
@@ -71,7 +71,8 @@ pub async fn bridge_ws(
             if client_write.write_all(&cipher).await.is_err() {
                 break;
             }
-            if phone && !replied && !cipher.is_empty() {
+            if let Some(ip) = phone.filter(|_| !replied && !cipher.is_empty()) {
+                stats.track_device(ip, super::PhoneStage::Forwarding, 1);
                 stats.phone_active.fetch_add(1, Ordering::Relaxed);
                 replied = true;
             }
@@ -83,14 +84,15 @@ pub async fn bridge_ws(
         () = upstream => {}
         () = downstream => {}
     }
-    if replied {
+    if let Some(ip) = phone.filter(|_| replied) {
+        stats.track_device(ip, super::PhoneStage::Disconnected, -1);
         stats.phone_active.fetch_sub(1, Ordering::Relaxed);
     }
     writer.close().await;
     replied
 }
 
-pub async fn bridge_tcp(client: TcpStream, remote: TcpStream, ctx: CryptoCtx, stats: Arc<TunnelStats>, phone: bool) -> bool {
+pub async fn bridge_tcp(client: TcpStream, remote: TcpStream, ctx: CryptoCtx, stats: Arc<TunnelStats>, phone: Option<std::net::IpAddr>) -> bool {
     let (mut client_read, mut client_write) = client.into_split();
     let (mut remote_read, mut remote_write) = remote.into_split();
     let CryptoCtx {
@@ -128,7 +130,8 @@ pub async fn bridge_tcp(client: TcpStream, remote: TcpStream, ctx: CryptoCtx, st
             if client_write.write_all(&cipher).await.is_err() {
                 break;
             }
-            if phone && !replied && !cipher.is_empty() {
+            if let Some(ip) = phone.filter(|_| !replied && !cipher.is_empty()) {
+                stats.track_device(ip, super::PhoneStage::Forwarding, 1);
                 stats.phone_active.fetch_add(1, Ordering::Relaxed);
                 replied = true;
             }
@@ -140,7 +143,8 @@ pub async fn bridge_tcp(client: TcpStream, remote: TcpStream, ctx: CryptoCtx, st
         () = upstream => {}
         () = downstream => {}
     }
-    if replied {
+    if let Some(ip) = phone.filter(|_| replied) {
+        stats.track_device(ip, super::PhoneStage::Disconnected, -1);
         stats.phone_active.fetch_sub(1, Ordering::Relaxed);
     }
     replied

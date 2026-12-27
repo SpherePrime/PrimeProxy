@@ -2246,13 +2246,13 @@ pub async fn tunnel_start(
     if let Some(ep) = &explicit_endpoint {
         candidate_endpoints.push(ep.clone());
     } else {
-        for ep in FALLBACK_WARP_ENDPOINTS {
-            candidate_endpoints.push(ep.to_string());
-        }
-        if !creds.endpoint.trim().is_empty()
-            && !candidate_endpoints.iter().any(|existing| existing == &creds.endpoint)
-        {
+        if !creds.endpoint.trim().is_empty() {
             candidate_endpoints.push(creds.endpoint.clone());
+        }
+        for ep in FALLBACK_WARP_ENDPOINTS {
+            if !candidate_endpoints.iter().any(|existing| existing == ep) {
+                candidate_endpoints.push(ep.to_string());
+            }
         }
     }
 
@@ -2261,7 +2261,7 @@ pub async fn tunnel_start(
     let log_path = data_dir.join("sing-box-warp.log");
     let config_path_str = config_path.to_string_lossy().into_owned();
 
-    let mut last_attempt_error = String::from("не удалось установить соединение WARP");
+    let mut failures = Vec::new();
 
     for endpoint in candidate_endpoints {
         let cfg = build_sing_box_config(
@@ -2384,10 +2384,10 @@ pub async fn tunnel_start(
                     Json(json!({ "ok": false, "error": msg })),
                 ));
             }
-            last_attempt_error = format!(
+            failures.push(format!(
                 "sing-box завершился ({exit_status}) на {endpoint}: {}",
                 log_text.lines().last().unwrap_or("без подробностей")
-            );
+            ));
             continue;
         }
 
@@ -2396,7 +2396,7 @@ pub async fn tunnel_start(
             tokio::time::timeout(Duration::from_secs(4), fetch_trace_via_socks5(proxy_port)).await;
         let latency_ms = trace_started.elapsed().as_millis() as u64;
 
-        match trace_res {
+        let last_attempt_error = match trace_res {
             Ok(Ok(body)) => {
                 let fields = parse_trace_fields(&body);
                 let warp_active = fields
@@ -2405,16 +2405,18 @@ pub async fn tunnel_start(
                     .is_some_and(|w| w.eq_ignore_ascii_case("on") || w.eq_ignore_ascii_case("plus"));
                 if warp_active {
                     // Дополнительно проверяем живую проходимость до api.telegram.org (отсекает узлы вроде 162.159.195.1, где trace проходит, а часть трафика теряется).
-                    let tg_ok = tokio::time::timeout(
+                    let tg_result = tokio::time::timeout(
                         Duration::from_secs(4),
                         fetch_https_head_via_socks5(proxy_port, "api.telegram.org"),
                     )
-                    .await
-                    .is_ok_and(|res| res.is_ok());
-                    if !tg_ok {
-                        last_attempt_error = format!(
-                            "эндпоинт {endpoint} подтвердил trace, но теряет внешний трафик (api.telegram.org)"
-                        );
+                    .await;
+                    if !tg_result.as_ref().is_ok_and(|result| result.is_ok()) {
+                        let cause = match tg_result {
+                            Ok(Err(error)) => error,
+                            Err(_) => "таймаут".into(),
+                            Ok(Ok(_)) => unreachable!(),
+                        };
+                        failures.push(format!("{endpoint}: WARP подтверждён, но api.telegram.org недоступен: {cause}"));
                         terminate_async(child).await?;
                         continue;
                     }
@@ -2453,22 +2455,28 @@ pub async fn tunnel_start(
                         }
                     })));
                 }
-                last_attempt_error = format!(
-                    "эндпоинт {endpoint} не подтвердил warp=on (получено {:?})",
+                format!(
+                    "{endpoint}: узел не подтвердил warp=on (получено {:?})",
                     fields.warp
-                );
+                )
             }
             Ok(Err(err)) => {
-                last_attempt_error = format!("проверка трафика через {endpoint} не удалась: {err}");
+                format!("{endpoint}: проверка HTTPS к Cloudflare не прошла: {err}")
             }
             Err(_) => {
-                last_attempt_error = format!("таймаут проверки warp=on через {endpoint}");
+                format!("{endpoint}: таймаут проверки HTTPS к Cloudflare")
             }
-        }
+        };
 
+        failures.push(last_attempt_error);
         terminate_async(child).await?;
     }
 
+    let last_attempt_error = if explicit_endpoint.is_some() {
+        format!("Выбранный узел не прошёл проверку. Попробуйте «Авто». {}", failures.join(" · "))
+    } else {
+        format!("Ни один узел WARP не прошёл проверку ({} попыток). {}", failures.len(), failures.join(" · "))
+    };
     if let Ok(mut guard) = state.inner.data.lock() {
         guard.last_error = Some(last_attempt_error.clone());
     }

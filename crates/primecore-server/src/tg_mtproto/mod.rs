@@ -36,12 +36,21 @@ pub enum PhoneStage {
     Incomplete,
     Invalid,
     Routing,
+    Forwarding,
     Unavailable,
     Disconnected,
 }
 
+#[derive(Clone, serde::Serialize)]
+pub struct PhoneDevice {
+    ip: std::net::IpAddr,
+    last_stage: PhoneStage,
+    forwarding_connections: u64,
+}
+
 #[derive(Default)]
 pub struct TunnelStats {
+    devices: std::sync::Mutex<Vec<PhoneDevice>>,
     pub phone: Mutex<Option<(std::net::IpAddr, PhoneStage)>>,
     pub phone_active: AtomicU64,
     pub connections: AtomicU64,
@@ -50,6 +59,51 @@ pub struct TunnelStats {
     pub bytes_down: AtomicU64,
     pub last_error: Mutex<String>,
     pub last_front: Mutex<String>,
+}
+
+impl TunnelStats {
+    pub fn devices(&self) -> Vec<PhoneDevice> {
+        self.devices.lock().expect("devices lock").clone()
+    }
+
+    async fn phone_stage(&self, ip: std::net::IpAddr, stage: PhoneStage) {
+        *self.phone.lock().await = Some((ip, stage));
+        self.track_device(ip, stage, 0);
+    }
+
+    fn track_device(&self, ip: std::net::IpAddr, stage: PhoneStage, delta: i64) {
+        let mut devices = self.devices.lock().expect("devices lock");
+        let mut item = if let Some(index) = devices.iter().position(|item| item.ip == ip) {
+            devices.remove(index)
+        } else {
+            if devices.len() >= 32 {
+                let Some(index) = devices.iter().rposition(|item| item.forwarding_connections == 0) else { return };
+                devices.remove(index);
+            }
+            PhoneDevice { ip, last_stage: stage, forwarding_connections: 0 }
+        };
+        item.last_stage = stage;
+        item.forwarding_connections = item.forwarding_connections.saturating_add_signed(delta);
+        devices.insert(0, item);
+    }
+}
+
+#[test]
+fn device_history_retains_forwarding_clients_and_is_bounded() {
+    let stats = TunnelStats::default();
+    let phone = "192.168.1.156".parse().unwrap();
+    stats.track_device(phone, PhoneStage::Forwarding, 1);
+    stats.track_device(phone, PhoneStage::Forwarding, 1);
+    for i in 1..=50 {
+        stats.track_device(std::net::Ipv4Addr::new(192, 168, 0, i).into(), PhoneStage::Check, 0);
+    }
+    let devices = stats.devices();
+    assert_eq!(devices.len(), 32);
+    assert_eq!(devices.iter().find(|item| item.ip == phone).unwrap().forwarding_connections, 2);
+    stats.track_device(phone, PhoneStage::Disconnected, -1);
+    assert_eq!(stats.devices()[0].forwarding_connections, 1);
+    stats.track_device(phone, PhoneStage::Disconnected, -1);
+    assert_eq!(stats.devices()[0].forwarding_connections, 0);
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -189,6 +243,7 @@ impl Tunnel {
         });
 
         *self.stats.phone.lock().await = None;
+        self.stats.devices.lock().expect("devices lock").clear();
         self.stats.phone_active.store(0, Ordering::Relaxed);
         self.stats.connections.store(0, Ordering::Relaxed);
         self.stats.bytes_up.store(0, Ordering::Relaxed);
@@ -231,7 +286,7 @@ impl Tunnel {
                 let remote = matches!(peer.ip(), std::net::IpAddr::V4(ip) if ip.is_private() && peer.ip() != local.ip());
                 if !lan::allows(network.as_ref(), local.ip(), peer.ip()) {
                     if remote && network.as_ref().is_some_and(|net| local.ip() == net.ip) {
-                        *shared.stats.phone.lock().await = Some((peer.ip(), PhoneStage::Rejected));
+                        shared.stats.phone_stage(peer.ip(), PhoneStage::Rejected).await;
                     }
                     continue;
                 }
@@ -362,13 +417,13 @@ async fn serve_client(mut client: TcpStream, shared: Arc<Shared>, phone: Option<
         Ok(Ok(Incoming::OtherHttp)) => return Ok(()),
         Ok(Ok(Incoming::Check)) => {
             if let Some(ip) = phone {
-                *shared.stats.phone.lock().await = Some((ip, PhoneStage::Check));
+                shared.stats.phone_stage(ip, PhoneStage::Check).await;
             }
             return Ok(());
         }
         result => {
             if let Some(ip) = phone {
-                *shared.stats.phone.lock().await = Some((ip, PhoneStage::Incomplete));
+                shared.stats.phone_stage(ip, PhoneStage::Incomplete).await;
             }
             return Err(if result.is_err() { "Telegram не прислал рукопожатие" } else { "Telegram закрыл соединение до рукопожатия" }.into());
         }
@@ -376,7 +431,7 @@ async fn serve_client(mut client: TcpStream, shared: Arc<Shared>, phone: Option<
 
     let Some(hello) = parse_client_hello(&init, &shared.secret) else {
         if let Some(ip) = phone {
-            *shared.stats.phone.lock().await = Some((ip, PhoneStage::Invalid));
+            shared.stats.phone_stage(ip, PhoneStage::Invalid).await;
             return Err("Проверьте ссылку прокси в Telegram".into());
         }
         let mut sink = vec![0_u8; 4096];
@@ -402,7 +457,7 @@ async fn serve_client(mut client: TcpStream, shared: Arc<Shared>, phone: Option<
     let ctx = build_crypto(&hello, &shared.secret, &relay_init);
 
     if let Some(ip) = phone {
-        *shared.stats.phone.lock().await = Some((ip, PhoneStage::Routing));
+        shared.stats.phone_stage(ip, PhoneStage::Routing).await;
     }
     let result = async {
         let upstream = open_upstream(&shared, dc, hello.is_media, is_test).await?;
@@ -413,21 +468,21 @@ async fn serve_client(mut client: TcpStream, shared: Arc<Shared>, phone: Option<
                     .map_err(|error| format!("заголовок к Telegram не ушёл: {error}"))?;
                 let splitter = split.then(|| MsgSplitter::new(hello.proto));
                 shared.stats.last_error.lock().await.clear();
-                bridge::bridge_ws(client, reader, writer, ctx, splitter, shared.stats.clone(), phone.is_some()).await
+                bridge::bridge_ws(client, reader, writer, ctx, splitter, shared.stats.clone(), phone).await
             }
             Upstream::Tcp { mut stream, label } => {
                 *shared.stats.last_front.lock().await = label;
                 stream.write_all(&relay_init).await
                     .map_err(|error| format!("заголовок к Telegram не ушёл: {error}"))?;
                 shared.stats.last_error.lock().await.clear();
-                bridge::bridge_tcp(client, stream, ctx, shared.stats.clone(), phone.is_some()).await
+                bridge::bridge_tcp(client, stream, ctx, shared.stats.clone(), phone).await
             }
         };
         Ok(replied)
     }.await;
     if let Some(ip) = phone {
         let stage = if matches!(result, Ok(true)) { PhoneStage::Disconnected } else { PhoneStage::Unavailable };
-        *shared.stats.phone.lock().await = Some((ip, stage));
+        shared.stats.phone_stage(ip, stage).await;
     }
     result.map(|_| ())
 }
