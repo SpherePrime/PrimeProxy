@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { QrCode, Smartphone, Wifi } from "lucide-react";
+import { useId, useRef, useState } from "react";
+import { Maximize, QrCode, Smartphone, Wifi, X } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
 import { setTgFirewall } from "../../api";
 import { Dropdown } from "../ui/Dropdown";
@@ -20,8 +20,13 @@ const stages = {
 
 function PhoneQr({ link, check }: { link: string; check: string }) {
   const [mode, setMode] = useState<"telegram" | "check" | null>(null);
-  const [direct, setDirect] = useState(false);
+  const [webLink, setWebLink] = useState(false);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
   const testing = mode === "check";
+  const value = testing ? check : webLink ? link : link.replace("https://t.me/", "tg://");
+  const title = testing ? "Проверка порта" : "Подключение прокси Telegram";
+  const scanHint = testing ? "Откройте QR-код камерой телефона, чтобы проверить доступность порта." : "Отсканируйте код телефоном и подтвердите подключение в Telegram.";
   return (
     <div className="tg-qr">
       <div className="tg-qr__actions">
@@ -33,7 +38,7 @@ function PhoneQr({ link, check }: { link: string; check: string }) {
         </button>
       </div>
       {mode && <div className="tg-qr__body">
-        <QRCodeSVG value={testing ? check : direct ? link.replace("https://t.me/", "tg://") : link} size={196} level="M" marginSize={4} title={testing ? "Проверка порта" : "Подключение прокси Telegram"} />
+        <QRCodeSVG value={value} size={196} level="M" marginSize={4} title={title} />
         {testing ? <div>
           <h3>Откройте на телефоне</h3>
           <p>Сканируйте камерой или введите в браузере <span className="mono">{check}</span>. На странице должно появиться «Порт доступен».</p>
@@ -41,13 +46,31 @@ function PhoneQr({ link, check }: { link: string; check: string }) {
         </div> : <div>
           <h3>Откройте камеру телефона</h3>
           <p>Подключитесь к домашнему Wi-Fi, наведите камеру на код и подтвердите подключение в Telegram.</p>
-          <button type="button" className="btn btn--outline btn--sm" aria-pressed={direct} onClick={() => setDirect(!direct)}>
-            {direct ? "Вернуть код t.me" : "Открыть без t.me"}
+          <p className="hint">По умолчанию QR открывает Telegram напрямую. Если камера не распознаёт код, попробуйте ссылку через t.me.</p>
+          <button type="button" className="btn btn--outline btn--sm" onClick={() => setWebLink(!webLink)}>
+            {webLink ? "Открывать напрямую" : "Использовать t.me"}
           </button>
-          {direct && <p>Код использует ссылку tg://. Если камера её не распознаёт, верните обычный код.</p>}
           <p className="hint">В коде есть секрет прокси. Не делитесь снимком экрана.</p>
         </div>}
       </div>}
+      {mode && <>
+        <button type="button" className="btn btn--outline btn--sm tg-qr__expand" onClick={() => dialog.current?.showModal()}>
+          <Maximize size={16} aria-hidden /> На весь экран
+        </button>
+        <dialog ref={dialog} className="tg-qr-screen" aria-labelledby={titleId}>
+          <div className="tg-qr-screen__layout">
+            <button type="button" className="btn btn--outline btn--sm tg-qr-screen__close" onClick={() => dialog.current?.close()}>
+              <X size={16} aria-hidden /> Закрыть
+            </button>
+            <div className="tg-qr-screen__content">
+              <h3 id={titleId}>{title}</h3>
+              <QRCodeSVG value={value} size={512} level="M" marginSize={4} title={title} />
+              <p>{scanHint}</p>
+              {!testing && <p className="hint">Не делитесь снимком экрана: в QR-коде есть секрет прокси.</p>}
+            </div>
+          </div>
+        </dialog>
+      </>}
     </div>
   );
 }
