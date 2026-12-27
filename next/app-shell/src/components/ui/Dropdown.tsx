@@ -13,6 +13,7 @@ interface DropdownProps<T extends string> {
   onChange: (value: T) => void;
   label: string;
   disabled?: boolean;
+  placeholder?: string;
   mono?: boolean;
   size?: "md" | "sm";
   className?: string;
@@ -24,6 +25,7 @@ export function Dropdown<T extends string>({
   onChange,
   label,
   disabled = false,
+  placeholder,
   mono = false,
   size = "md",
   className = "",
@@ -31,7 +33,7 @@ export function Dropdown<T extends string>({
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const listId = useId();
-  const current = options.find((option) => option.value === value) ?? options[0];
+  const current = options.find((option) => option.value === value);
 
   useEffect(() => {
     if (!open) return;
@@ -69,7 +71,7 @@ export function Dropdown<T extends string>({
         disabled={disabled}
         onClick={() => setOpen((value) => !value)}
       >
-        <span className="dropdown__value">{current?.label}</span>
+        <span className="dropdown__value">{current?.label ?? placeholder ?? options[0]?.label}</span>
         <IconChevronDown size={14} className="dropdown__chevron" />
       </button>
       {open && (

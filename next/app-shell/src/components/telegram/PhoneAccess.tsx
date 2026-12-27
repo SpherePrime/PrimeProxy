@@ -2,6 +2,7 @@ import { useState } from "react";
 import { QrCode, Smartphone, Wifi } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
 import { setTgFirewall } from "../../api";
+import { Dropdown } from "../ui/Dropdown";
 import { Notice } from "../ui/Notice";
 import { Switch } from "../ui/Switch";
 import { phoneProxyLink, TgModel } from "./useTgProxy";
@@ -73,7 +74,7 @@ export function PhoneAccess({ model }: { model: TgModel }) {
         <Smartphone size={21} aria-hidden />
         <div>
           <h2 className="panel__title">Доступ с телефона</h2>
-          <p className="panel__note">{network ? `${network.name} · ${network.ip}:${status.port}${network.phone_ip ? ` · Допущен также ${network.phone_ip}` : ""}` : running ? "Остановите прокси, чтобы включить доступ по локальной сети." : "Телефон — по Wi-Fi, компьютер — по кабелю или Wi-Fi того же роутера."}</p>
+          <p className="panel__note">{network ? `${network.name} · ${network.ip}:${status.port}${network.phone_ip ? ` · Допущен также ${network.phone_ip}` : ""}` : running ? "Остановите прокси, чтобы включить доступ по локальной сети." : "Прокси остановлен. Включите доступ с телефона и запустите прокси для ПК и телефона."}</p>
         </div>
         <Switch label="Доступ с телефона" on={running ? Boolean(network) : share} disabled={!status || running || model.busy} onToggle={model.toggleShare} />
       </div>
@@ -81,13 +82,12 @@ export function PhoneAccess({ model }: { model: TgModel }) {
         {!networks ? <p role="status">Ищу сетевые адреса…</p> : !networks.length ? (
           <Notice tone="warn">{model.networkError || "Нет локального IPv4. Подключите компьютер к роутеру по кабелю или Wi-Fi."}</Notice>
         ) : <>
-          <label className="field">
+          <div className="field">
             <span className="field__label">Сеть компьютера</span>
-            <select className="select" value={model.lanIp} disabled={model.busy} onChange={event => { model.setSelectedIp(event.target.value); model.setPhoneIp(""); }}>
-              {!model.lanIp && <option value="" disabled>Выберите сеть</option>}
-              {networks.map(net => <option key={net.ip} value={net.ip}>{net.name} · {net.ip}</option>)}
-            </select>
-          </label>
+            <Dropdown label="Сеть компьютера" value={model.lanIp} placeholder="Выберите сеть" disabled={model.busy}
+              options={networks.map(net => ({ value: net.ip, label: `${net.name} · ${net.ip}` }))}
+              onChange={ip => { if (ip !== model.lanIp) { model.setSelectedIp(ip); model.setPhoneIp(""); } }} />
+          </div>
           <label className="field">
             <span className="field__label">IPv4 телефона · необязательно</span>
             <input className="input input--mono" placeholder="IPv4 телефона" maxLength={15} disabled={model.busy} value={model.phoneIp} onChange={event => model.setPhoneIp(event.target.value)} />
